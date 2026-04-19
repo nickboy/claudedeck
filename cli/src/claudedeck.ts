@@ -26,12 +26,16 @@ export interface CliIO {
 const USAGE = `Usage: claudedeck <command> [...args]
 
 Commands:
-  setup [--uninstall]   Install (or uninstall) ClaudeDeck: creates
+  setup [--uninstall] [--skip-launchctl]
+                        Install (or uninstall) ClaudeDeck: creates
                         ~/.claudedeck, writes default config.toml,
                         installs Claude Code hook entries into
                         ~/.claude/settings.local.json, installs the
                         LaunchAgent plist. --uninstall reverses all
                         of these without touching user-authored hooks.
+                        --skip-launchctl writes/removes the plist but
+                        does not run \`launchctl bootstrap/bootout\`
+                        (useful for dev / CI / Linux).
   claude [args...]      Exec the real \`claude\` CLI with args passed
                         through. Hooks observe the session through
                         the daemon; no PTY wrapping.
@@ -84,12 +88,14 @@ export async function runCli(
 
 async function runSetup(args: readonly string[], opts: CliOptions, io: CliIO): Promise<number> {
   const uninstall = args.includes("--uninstall");
-  if (uninstall) return runUninstall(opts, io);
+  const skipLaunchctl = args.includes("--skip-launchctl");
+  const effectiveOpts: CliOptions = skipLaunchctl ? { ...opts, runLaunchctl: false } : opts;
+  if (uninstall) return runUninstall(effectiveOpts, io);
 
-  const port = opts.port ?? 9127;
+  const port = effectiveOpts.port ?? 9127;
 
-  mkdirSync(opts.claudedeckDir, { recursive: true });
-  const configPath = join(opts.claudedeckDir, "config.toml");
+  mkdirSync(effectiveOpts.claudedeckDir, { recursive: true });
+  const configPath = join(effectiveOpts.claudedeckDir, "config.toml");
   if (!existsSync(configPath)) {
     writeFileSync(
       configPath,
@@ -103,20 +109,20 @@ max = 10
 
 [logging]
 level = "info"
-file = "${opts.claudedeckDir}/daemon.log"
+file = "${effectiveOpts.claudedeckDir}/daemon.log"
 `,
     );
   }
 
-  installHooks({ settingsPath: opts.claudeSettingsPath, port });
+  installHooks({ settingsPath: effectiveOpts.claudeSettingsPath, port });
 
-  const plistPath = join(opts.launchAgentsDir, `${DEFAULT_LABEL}.plist`);
+  const plistPath = join(effectiveOpts.launchAgentsDir, `${DEFAULT_LABEL}.plist`);
   writeLaunchAgentPlist(plistPath, {
-    binaryPath: opts.binaryPath,
-    logPath: join(opts.claudedeckDir, "daemon.log"),
+    binaryPath: effectiveOpts.binaryPath,
+    logPath: join(effectiveOpts.claudedeckDir, "daemon.log"),
   });
 
-  if (opts.runLaunchctl) {
+  if (effectiveOpts.runLaunchctl) {
     const proc = Bun.spawn(
       ["launchctl", "bootstrap", `gui/${process.getuid?.() ?? 501}`, plistPath],
       {
@@ -128,9 +134,11 @@ file = "${opts.claudedeckDir}/daemon.log"
     if (code !== 0) {
       io.stderr(`launchctl bootstrap exited with code ${code}; you may need to run it manually.\n`);
     }
+  } else {
+    io.stdout("skipping launchctl bootstrap (--skip-launchctl); daemon will not auto-start.\n");
   }
 
-  io.stdout(`setup complete. daemon log: ${join(opts.claudedeckDir, "daemon.log")}\n`);
+  io.stdout(`setup complete. daemon log: ${join(effectiveOpts.claudedeckDir, "daemon.log")}\n`);
   return 0;
 }
 

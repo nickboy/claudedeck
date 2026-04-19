@@ -114,6 +114,17 @@ describe("claudedeck setup", () => {
     }
   });
 
+  test("--skip-launchctl overrides runLaunchctl and prints a skip notice", async () => {
+    const io = captureOutput();
+    // baseOpts defaults runLaunchctl: false already (for test safety). Flip it
+    // on here to prove the flag still wins.
+    const code = await runCli(["setup", "--skip-launchctl"], baseOpts({ runLaunchctl: true }), io);
+    expect(code).toBe(0);
+    expect(io.out).toContain("skipping launchctl bootstrap");
+    // Plist should still be written
+    expect(existsSync(join(launchAgentsDir, `${DEFAULT_LABEL}.plist`))).toBe(true);
+  });
+
   test("--uninstall removes our hook entries and plist, preserving user hooks", async () => {
     const io = captureOutput();
     await runCli(["setup"], baseOpts(), io);
