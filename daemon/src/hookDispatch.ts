@@ -16,26 +16,43 @@ const DIRECT_STATE: Record<string, SessionState> = {
 };
 
 /**
- * Apply a Claude Code hook event to the state store. Pure function:
- * unknown events, missing session_id, and hooks for unknown sessions
- * are all no-ops by design (Phase 1 fire-and-forget semantics).
- * Blocking permission round-trip is deferred (see docs/deferred.md §3).
+ * Apply a Claude Code hook event to the state store. Pure function.
+ *
+ * Sessions auto-register on any observed event (except SessionEnd) so
+ * the daemon picks up sessions that were already running when it
+ * started. This closes the "mid-session sessions are invisible" hole
+ * from Phase 1. Missing session_id payloads are ignored; unknown event
+ * names are ignored for known sessions. Phase 1 fire-and-forget
+ * semantics preserved — blocking permission round-trip deferred (see
+ * docs/deferred.md §3).
  */
 export function dispatchHook(event: string, payload: HookPayload, store: StateStore): void {
   const sessionId = payload.session_id;
   if (!sessionId) return;
 
+  // SessionEnd is the one event where we must NOT auto-register: don't
+  // create a session just to tear it down.
+  if (event === "SessionEnd") {
+    store.remove(sessionId);
+    return;
+  }
+
+  // Everything else: ensure we have a session to write to. `register` is
+  // idempotent — re-registering an existing session just bumps
+  // lastActivityAt, which is what we want anyway.
+  if (!store.get(sessionId)) {
+    store.register({
+      sessionId,
+      cwd: typeof payload.cwd === "string" ? payload.cwd : "",
+    });
+  }
+
   switch (event) {
     case "SessionStart":
-      store.register({ sessionId, cwd: payload.cwd ?? "" });
-      return;
-
-    case "SessionEnd":
-      store.remove(sessionId);
+      // Already handled by the auto-register above.
       return;
 
     case "PreToolUse": {
-      if (!store.get(sessionId)) return;
       const pendingPermission: PendingPermission = {
         toolName: typeof payload.tool_name === "string" ? payload.tool_name : "",
         toolInput: payload.tool_input,
@@ -51,20 +68,18 @@ export function dispatchHook(event: string, payload: HookPayload, store: StateSt
     }
 
     case "PostToolUse": {
-      if (!store.get(sessionId)) return;
       store.update(sessionId, { state: "thinking", pendingPermission: null });
       return;
     }
 
     case "Notification": {
-      if (!store.get(sessionId)) return;
       store.update(sessionId, {});
       return;
     }
 
     default: {
       const mapped = DIRECT_STATE[event];
-      if (mapped && store.get(sessionId)) {
+      if (mapped) {
         store.update(sessionId, { state: mapped });
       }
     }
