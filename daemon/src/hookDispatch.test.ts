@@ -1,0 +1,89 @@
+import { describe, expect, test } from "bun:test";
+import { dispatchHook } from "./hookDispatch";
+import { StateStore } from "./stateStore";
+
+const makeStore = () => new StateStore({ now: () => Date.now() });
+
+describe("dispatchHook", () => {
+  test("SessionStart registers a session in idle state", () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/tmp/a" }, store);
+    const session = store.get("s1");
+    expect(session?.state).toBe("idle");
+    expect(session?.cwd).toBe("/tmp/a");
+  });
+
+  test("UserPromptSubmit transitions to thinking", () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook("UserPromptSubmit", { session_id: "s1" }, store);
+    expect(store.get("s1")?.state).toBe("thinking");
+  });
+
+  test("PreToolUse records tool + pendingPermission", () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook(
+      "PreToolUse",
+      { session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } },
+      store,
+    );
+    const session = store.get("s1");
+    expect(session?.state).toBe("tool");
+    expect(session?.pendingPermission?.toolName).toBe("Bash");
+  });
+
+  test("PostToolUse clears pendingPermission and returns to thinking", () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook("PreToolUse", { session_id: "s1", tool_name: "Bash", tool_input: {} }, store);
+    dispatchHook("PostToolUse", { session_id: "s1" }, store);
+    const session = store.get("s1");
+    expect(session?.state).toBe("thinking");
+    expect(session?.pendingPermission).toBeUndefined();
+  });
+
+  test("Stop transitions to done", () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook("Stop", { session_id: "s1" }, store);
+    expect(store.get("s1")?.state).toBe("done");
+  });
+
+  test("SessionEnd removes the session", () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook("SessionEnd", { session_id: "s1" }, store);
+    expect(store.get("s1")).toBeUndefined();
+  });
+
+  test("Notification bumps lastActivityAt without changing state", async () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook("UserPromptSubmit", { session_id: "s1" }, store);
+    const before = store.get("s1")?.lastActivityAt ?? 0;
+    await new Promise((r) => setTimeout(r, 5));
+    dispatchHook("Notification", { session_id: "s1" }, store);
+    const after = store.get("s1");
+    expect(after?.state).toBe("thinking");
+    expect(after?.lastActivityAt).toBeGreaterThan(before);
+  });
+
+  test("unknown event is a no-op", () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook("ImaginaryEvent", { session_id: "s1" }, store);
+    expect(store.get("s1")?.state).toBe("idle");
+  });
+
+  test("known event for unknown session does not crash", () => {
+    const store = makeStore();
+    expect(() => dispatchHook("UserPromptSubmit", { session_id: "ghost" }, store)).not.toThrow();
+  });
+
+  test("missing session_id is silently dropped", () => {
+    const store = makeStore();
+    expect(() => dispatchHook("SessionStart", { cwd: "/a" }, store)).not.toThrow();
+    expect(store.list()).toHaveLength(0);
+  });
+});

@@ -78,7 +78,11 @@ it live in `docs/ci.md`.
 ## Source of truth
 
 - `docs/plans/2026-04-19-phase-0.md` — Phase 0 execution plan.
+- `docs/plans/2026-04-19-phase-1.md` — Phase 1 daemon-core plan.
 - `docs/ci.md` — CI pipeline + branch-protection `gh` command.
+- `docs/deferred.md` — deliberate scope reductions with rationale and
+  re-enable triggers. **Read this before adding anything that sounds
+  like it was "missing" from v1 — it may have been skipped on purpose.**
 - `NOTICE.md` — third-party attribution (AgentDeck borrow target).
 - Upstream plan (Phases 0–7, the full project):
   `~/Library/Application Support/Claude/local-agent-mode-sessions/d89f8624-7abc-40d0-bc77-331e1a24fe9e/139dc1af-a876-49bc-8e16-1ff36131d9e5/local_63b3f7fc-41b8-46f1-9434-d174bbb3f112/outputs/claudedeck-plan.md`.
@@ -91,11 +95,15 @@ it live in `docs/ci.md`.
    It's an ANSI-stripping ring buffer, not a `⏺` marker parser.
    The `⏺` state detector is new work in `daemon/src/ptyStateParser.ts`
    (Phase 1, not yet written).
-2. **Hook transport** is **stdin**, NOT `$CLAUDE_HOOK_PAYLOAD` env var.
-   Correct socket pipe: `nc -U ~/.claudedeck/daemon.sock`. Permission
-   responses via stdout JSON (`hookSpecificOutput.permissionDecision:
-   allow|deny|ask`) or exit code (0=allow, 1=deny, 2+=ask). Precedence:
-   `deny` > `ask` > `allow`.
+2. **Hook transport** is **stdin** (NOT `$CLAUDE_HOOK_PAYLOAD`), but the
+   receiving daemon is **HTTP, not a Unix socket**. AgentDeck's proven
+   pattern: `curl -sf -X POST http://127.0.0.1:9127/hooks/$EVENT -d @-`.
+   One port (9127) serves `POST /hooks/:event`, `POST /control/:cmd`,
+   `GET /health`, and WebSocket upgrade on `GET /ws`. Fire-and-forget
+   in Phase 1 — hook returns 200 immediately, never blocks Claude. Real
+   permission round-trip (response via `hookSpecificOutput` JSON on
+   hook stdout or exit code 0/1/2) is deferred to Phase 4; see
+   `docs/deferred.md` §3.
 
 ## Pending cleanup
 
