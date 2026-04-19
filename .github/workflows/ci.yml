@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+jobs:
+  install:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+
+  typecheck:
+    runs-on: macos-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+
+  lint:
+    runs-on: macos-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+
+  test-unit:
+    runs-on: macos-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      # Phase-0-only concession: no tests exist yet. Remove `|| true` in
+      # the first Phase 1 commit that adds real unit tests. See docs/ci.md.
+      - run: bun test --coverage || true
+
+  test-integration:
+    runs-on: macos-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      # Phase-0-only concession: integration dir doesn't exist yet.
+      # Remove `|| true` in the first Phase 1 commit that adds real
+      # integration tests. See docs/ci.md.
+      - run: bun test daemon/test/integration || true
+
+  build:
+    runs-on: macos-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun build --compile --target=bun-darwin-arm64 daemon/src/index.ts --outfile dist/claudedeck-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claudedeck-daemon
+          path: dist/claudedeck-daemon

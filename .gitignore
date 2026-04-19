@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+bun.lockb.bak
+
+# Claude Code session metadata (local-only)
+.claude/
+
+# Runtime artifacts living outside the repo (defensive)
+~/.claudedeck/cookie
