@@ -95,11 +95,15 @@ it live in `docs/ci.md`.
    It's an ANSI-stripping ring buffer, not a `⏺` marker parser.
    The `⏺` state detector is new work in `daemon/src/ptyStateParser.ts`
    (Phase 1, not yet written).
-2. **Hook transport** is **stdin**, NOT `$CLAUDE_HOOK_PAYLOAD` env var.
-   Correct socket pipe: `nc -U ~/.claudedeck/daemon.sock`. Permission
-   responses via stdout JSON (`hookSpecificOutput.permissionDecision:
-   allow|deny|ask`) or exit code (0=allow, 1=deny, 2+=ask). Precedence:
-   `deny` > `ask` > `allow`.
+2. **Hook transport** is **stdin** (NOT `$CLAUDE_HOOK_PAYLOAD`), but the
+   receiving daemon is **HTTP, not a Unix socket**. AgentDeck's proven
+   pattern: `curl -sf -X POST http://127.0.0.1:9127/hooks/$EVENT -d @-`.
+   One port (9127) serves `POST /hooks/:event`, `POST /control/:cmd`,
+   `GET /health`, and WebSocket upgrade on `GET /ws`. Fire-and-forget
+   in Phase 1 — hook returns 200 immediately, never blocks Claude. Real
+   permission round-trip (response via `hookSpecificOutput` JSON on
+   hook stdout or exit code 0/1/2) is deferred to Phase 4; see
+   `docs/deferred.md` §3.
 
 ## Pending cleanup
 

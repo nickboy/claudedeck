@@ -75,13 +75,16 @@ flag.
 
 ---
 
-## 3. Blocking permission round-trip in hook socket
+## 3. Blocking permission round-trip on the hook HTTP endpoint
 
-**What:** When `PreToolUse` fires, daemon holds the hook's Unix-socket
-connection open, broadcasts `permission:pending` to the plugin, and
-writes the plugin's `allow|deny|ask` decision back to the hook as
-`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"…"}}`
-so Claude Code is paused until a physical key is pressed.
+**What:** When `PreToolUse` POSTs to `http://127.0.0.1:9127/hooks/PreToolUse`,
+the daemon holds the HTTP response open, broadcasts
+`permission:pending` to the plugin over WebSocket, and writes the
+plugin's `allow|deny|ask` decision back as the HTTP response body:
+`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"…"}}`.
+The hook script then echoes that body to its own stdout so Claude Code
+reads the decision and acts. Claude is paused until a physical key is
+pressed.
 
 **Status:** Deferred in Phase 1 (2026-04-19) — **daemon tracks
 `pendingPermission` in the state store but the hook socket still
@@ -95,21 +98,25 @@ exercised end-to-end.
 
 **Current behaviour for `PreToolUse`:**
 
-1. Daemon parses hook JSON.
-2. `stateStore.update(sessionId, { state: "permission-pending",
-   pendingPermission })` — observable by future WS subscribers.
-3. Socket connection is closed. Hook exits 0 (implicit allow).
-4. Claude proceeds as if no permission gate existed.
+1. Daemon parses hook JSON posted to `/hooks/PreToolUse`.
+2. `stateStore.update(sessionId, { state: "tool", pendingPermission })`
+   — observable by WS subscribers via `permission:pending`.
+3. Daemon returns HTTP 200 `{"received":true}` immediately.
+4. Hook script exits 0 (Claude interprets as implicit allow).
+5. `pendingPermission.respond` is a no-op stub for now.
 
 **Reconsider when:**
 
 - Phase 4 (permission keys) lands in the plugin.
-- At that point the hook socket handler must:
+- At that point the `/hooks/PreToolUse` handler must:
   - Register a timeout (config-driven; default 30 s) that auto-responds
     `ask` so Claude never hangs.
-  - Keep the connection open until either `wsServer` receives a
-    `permission:respond` command or the timeout fires.
-  - Write the response JSON to the socket before closing.
+  - Keep the HTTP response pending until either the WS handler receives
+    a `permission:respond` command or the timeout fires.
+  - Reply with the `hookSpecificOutput` JSON body before closing the
+    HTTP response.
+  - Populate the `respond` callback on the stored `PendingPermission`
+    so the WS command handler can resolve it.
 
 **Effort to add later:** ~1–2 h including tests. State-store schema
 already supports it (the `respond` callback is in the

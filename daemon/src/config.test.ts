@@ -26,16 +26,14 @@ describe("loadConfig", () => {
     expect(config).toEqual(DEFAULT_CONFIG);
   });
 
-  test("expands ~ in socket paths", () => {
+  test("expands ~ in the log file path", () => {
     const home = process.env.HOME ?? "/Users/someone";
     const path = writeConfig(`
-[daemon]
-hook_socket_path = "~/.claudedeck/hook.sock"
-control_socket_path = "~/.claudedeck/control.sock"
+[logging]
+file = "~/.claudedeck/custom.log"
 `);
     const config = loadConfig(path);
-    expect(config.daemon.hookSocketPath).toBe(`${home}/.claudedeck/hook.sock`);
-    expect(config.daemon.controlSocketPath).toBe(`${home}/.claudedeck/control.sock`);
+    expect(config.logging.file).toBe(`${home}/.claudedeck/custom.log`);
   });
 
   test("merges partial config with defaults", () => {
@@ -45,16 +43,16 @@ max = 5
 `);
     const config = loadConfig(path);
     expect(config.sessions.max).toBe(5);
-    expect(config.daemon.wsPort).toBe(DEFAULT_CONFIG.daemon.wsPort);
-    expect(config.daemon.hookSocketPath).toBe(DEFAULT_CONFIG.daemon.hookSocketPath);
+    expect(config.daemon.httpPort).toBe(DEFAULT_CONFIG.daemon.httpPort);
+    expect(config.daemon.httpHost).toBe(DEFAULT_CONFIG.daemon.httpHost);
   });
 
-  test("validates ws_port is a positive integer", () => {
+  test("validates http_port is a positive integer", () => {
     const path = writeConfig(`
 [daemon]
-ws_port = -1
+http_port = -1
 `);
-    expect(() => loadConfig(path)).toThrow(/ws_port.*positive integer/);
+    expect(() => loadConfig(path)).toThrow(/http_port.*positive integer/);
   });
 
   test("validates sessions.max is between 1 and 100", () => {
@@ -85,5 +83,16 @@ level = "debug"
 level = "verbose"
 `);
     expect(() => loadConfig(path)).toThrow(/logging\.level/);
+  });
+
+  test("accepts custom http_host and http_port", () => {
+    const path = writeConfig(`
+[daemon]
+http_host = "127.0.0.1"
+http_port = 9200
+`);
+    const config = loadConfig(path);
+    expect(config.daemon.httpHost).toBe("127.0.0.1");
+    expect(config.daemon.httpPort).toBe(9200);
   });
 });

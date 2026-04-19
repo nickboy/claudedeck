@@ -6,10 +6,8 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface Config {
   daemon: {
-    hookSocketPath: string;
-    controlSocketPath: string;
-    wsHost: string;
-    wsPort: number;
+    httpHost: string;
+    httpPort: number;
   };
   sessions: {
     max: number;
@@ -24,10 +22,8 @@ const HOME = homedir();
 
 export const DEFAULT_CONFIG: Config = {
   daemon: {
-    hookSocketPath: `${HOME}/.claudedeck/daemon.sock`,
-    controlSocketPath: `${HOME}/.claudedeck/control.sock`,
-    wsHost: "127.0.0.1",
-    wsPort: 9127,
+    httpHost: "127.0.0.1",
+    httpPort: 9127,
   },
   sessions: {
     max: 10,
@@ -77,9 +73,9 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
   const sessionsSection = (parsed.sessions ?? {}) as Record<string, unknown>;
   const loggingSection = (parsed.logging ?? {}) as Record<string, unknown>;
 
-  const wsPort = daemonSection.ws_port ?? DEFAULT_CONFIG.daemon.wsPort;
-  if (!isPositiveInt(wsPort)) {
-    throw new Error(`${path}: daemon.ws_port must be a positive integer`);
+  const httpPort = daemonSection.http_port ?? DEFAULT_CONFIG.daemon.httpPort;
+  if (!isPositiveInt(httpPort)) {
+    throw new Error(`${path}: daemon.http_port must be a positive integer`);
   }
 
   const maxSessions = sessionsSection.max ?? DEFAULT_CONFIG.sessions.max;
@@ -97,16 +93,8 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
 
   return {
     daemon: {
-      hookSocketPath: stringOrDefault(
-        daemonSection.hook_socket_path,
-        DEFAULT_CONFIG.daemon.hookSocketPath,
-      ),
-      controlSocketPath: stringOrDefault(
-        daemonSection.control_socket_path,
-        DEFAULT_CONFIG.daemon.controlSocketPath,
-      ),
-      wsHost: stringOrDefault(daemonSection.ws_host, DEFAULT_CONFIG.daemon.wsHost),
-      wsPort,
+      httpHost: stringOrDefault(daemonSection.http_host, DEFAULT_CONFIG.daemon.httpHost),
+      httpPort,
     },
     sessions: { max: maxSessions },
     logging: {
