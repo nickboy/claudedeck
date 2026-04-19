@@ -78,8 +78,70 @@ JSON
   resolve before merge (harmless on a solo repo, good habit for future
   collaborators).
 
+## Matching Ruleset (newer API, belt-and-suspenders)
+
+GitHub's newer Rulesets system runs alongside Legacy Branch Protection.
+Both enforce the same rules for defence in depth; the Rulesets view is
+what shows up in PR UI next to each check. Recreate via:
+
+```bash
+gh api -X POST repos/nickboy/claudedeck/rulesets --input - <<'JSON'
+{
+  "name": "main-protection",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/main"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    { "type": "required_linear_history" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": true
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "required_status_checks": [
+          { "context": "install" },
+          { "context": "typecheck" },
+          { "context": "lint" },
+          { "context": "test-unit" },
+          { "context": "test-integration" },
+          { "context": "build" }
+        ],
+        "strict_required_status_checks_policy": true
+      }
+    }
+  ],
+  "bypass_actors": []
+}
+JSON
+```
+
+`non_fast_forward` is the Ruleset equivalent of Legacy's
+`allow_force_pushes: false`. Nick is not in `bypass_actors`, matching
+Legacy's `enforce_admins: true`.
+
 ## Recovery
 
-If protection is accidentally disabled or scrubbed, re-run the `gh api`
-command above verbatim. The canonical source of the payload is this
-file — keep it in sync with the live repo config.
+If either layer is accidentally disabled or scrubbed, re-run the
+corresponding `gh api` command above verbatim. This file is the
+canonical source for both payloads — keep it in sync with the live
+repo config. To inspect current state:
+
+```bash
+gh api repos/nickboy/claudedeck/branches/main/protection | jq
+gh api repos/nickboy/claudedeck/rulesets | jq
+```
