@@ -29,18 +29,6 @@ merged.
 Speed target: full run ≤ 5 minutes. If it grows past 10 min, split unit
 vs integration into separate workflows.
 
-## Phase-0 concessions (temporary)
-
-Two jobs run with `|| true` as a Phase-0 concession so the initial
-scaffold passes CI with no tests yet:
-
-- `test-unit`: `bun test --coverage || true`
-- `test-integration`: `bun test daemon/test/integration || true`
-
-**Removal deadline:** the first Phase 1 commit that adds real tests
-**must** drop both `|| true` suffixes. Do not ship Phase 1 with the
-concession still in place.
-
 ## Branch protection — `gh` command of record
 
 Run once to apply or re-apply the strict protection on `main`:
