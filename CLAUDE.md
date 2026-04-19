@@ -78,7 +78,11 @@ it live in `docs/ci.md`.
 ## Source of truth
 
 - `docs/plans/2026-04-19-phase-0.md` — Phase 0 execution plan.
+- `docs/plans/2026-04-19-phase-1.md` — Phase 1 daemon-core plan.
 - `docs/ci.md` — CI pipeline + branch-protection `gh` command.
+- `docs/deferred.md` — deliberate scope reductions with rationale and
+  re-enable triggers. **Read this before adding anything that sounds
+  like it was "missing" from v1 — it may have been skipped on purpose.**
 - `NOTICE.md` — third-party attribution (AgentDeck borrow target).
 - Upstream plan (Phases 0–7, the full project):
   `~/Library/Application Support/Claude/local-agent-mode-sessions/d89f8624-7abc-40d0-bc77-331e1a24fe9e/139dc1af-a876-49bc-8e16-1ff36131d9e5/local_63b3f7fc-41b8-46f1-9434-d174bbb3f112/outputs/claudedeck-plan.md`.

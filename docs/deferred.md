@@ -1,0 +1,161 @@
+# Deferred work — deliberate scope reductions
+
+A living list of features scoped out of the current phase on purpose.
+Each entry includes what was skipped, why, what must be true to
+reconsider, and the rough effort to add later. Do not delete entries
+here just because the work eventually lands — instead, note the commit
+or PR that closed them.
+
+---
+
+## 1. PTY-based state detection (`ptyStateParser`)
+
+**What:** Parse Claude Code's TUI output for `⏺` state markers and
+derive `SessionState` transitions from the stream (AgentDeck's approach
+in `bridge/src/`).
+
+**Status:** Skipped in Phase 1 (2026-04-19).
+
+**Why:** Claude Code hooks already fire for every state transition we
+care about (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+`PostToolUse`, `Stop`, `SessionEnd`, `Notification`). The hook signal
+is authoritative, synchronous, and schema-stable. Parsing PTY output
+would duplicate that signal and add a marker-format-drift risk.
+
+**Reconsider when:**
+
+- Claude Code changes its hook contract in a way that leaves gaps
+  (e.g. removes `Stop`).
+- We need to expose Claude's live visible output to the Stream Deck
+  (e.g. a MENU "peek at current thinking" overlay) — in that case we
+  need the text, not the state, and PTY capture is relevant.
+- We want to detect states hooks can't surface, like a crashed Claude
+  that never fired `Stop`.
+
+**Effort to add later:** ~2–3 h (parser + fixture-based tests). The
+borrowed `ptyRingBuffer` is already in the repo and already tested,
+so the state parser sits on top of it.
+
+---
+
+## 2. Daemon-managed PTY wrapping of Claude Code (`ptyManager`)
+
+**What:** Have `claudedeck claude` spawn the `claude` CLI inside a
+`node-pty` instance managed by the daemon, so the daemon can read raw
+PTY output and control the subprocess lifecycle directly.
+
+**Status:** Skipped in Phase 1 (2026-04-19).
+
+**Why:**
+
+- Hooks deliver all the state + tool metadata the Stream Deck needs.
+- PTY wrapping adds real cost on macOS: signal forwarding, terminal
+  resize propagation, handling Ghostty tab close vs. daemon shutdown,
+  making `claudedeck claude` behave identically to plain `claude`.
+- Users might spawn Claude through their own aliases or scripts; any
+  design that requires `claudedeck claude` is fragile.
+
+**Alternative in use:** `claudedeck claude` simply `exec`s `claude`
+with a couple of env vars set. The daemon observes everything through
+hooks, regardless of how Claude was started.
+
+**Reconsider when:**
+
+- We need to forward Stream Deck input (e.g. permission decisions via
+  physical keys) in a way that requires writing to Claude's stdin
+  programmatically.
+- We want a "`claudedeck` owns the session" model where killing the
+  daemon kills all children.
+- Ghostty-window-focus on Stream Deck key click (Phase 6 stretch)
+  needs PID tracking that hooks don't provide.
+
+**Effort to add later:** ~2 h (spawn + resize + cleanup). Can coexist
+with the current exec-through design if we gate it behind a config
+flag.
+
+---
+
+## 3. Blocking permission round-trip in hook socket
+
+**What:** When `PreToolUse` fires, daemon holds the hook's Unix-socket
+connection open, broadcasts `permission:pending` to the plugin, and
+writes the plugin's `allow|deny|ask` decision back to the hook as
+`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"…"}}`
+so Claude Code is paused until a physical key is pressed.
+
+**Status:** Deferred in Phase 1 (2026-04-19) — **daemon tracks
+`pendingPermission` in the state store but the hook socket still
+exits 0 immediately (fire-and-forget).**
+
+**Why:** In Phase 1 there is no Stream Deck plugin connected to the
+daemon yet (plugin scaffold is Phase 2, permission keys are Phase 4).
+A blocking hook with no responder would hang Claude indefinitely.
+Fire-and-forget keeps Claude usable while the state machine is
+exercised end-to-end.
+
+**Current behaviour for `PreToolUse`:**
+
+1. Daemon parses hook JSON.
+2. `stateStore.update(sessionId, { state: "permission-pending",
+   pendingPermission })` — observable by future WS subscribers.
+3. Socket connection is closed. Hook exits 0 (implicit allow).
+4. Claude proceeds as if no permission gate existed.
+
+**Reconsider when:**
+
+- Phase 4 (permission keys) lands in the plugin.
+- At that point the hook socket handler must:
+  - Register a timeout (config-driven; default 30 s) that auto-responds
+    `ask` so Claude never hangs.
+  - Keep the connection open until either `wsServer` receives a
+    `permission:respond` command or the timeout fires.
+  - Write the response JSON to the socket before closing.
+
+**Effort to add later:** ~1–2 h including tests. State-store schema
+already supports it (the `respond` callback is in the
+`PendingPermission` type today).
+
+---
+
+## 4. SQLite persistence for `stateStore`
+
+**What:** Persist session history, focus state, and pending
+permissions across daemon restarts.
+
+**Status:** Skipped in v1 (upstream plan §3.5, §5.1.5).
+
+**Why:** In-memory is sufficient while daemon uptime is co-terminous
+with a user's workday. macOS sleep/wake is handled via WS reconnect,
+not persistence.
+
+**Reconsider when:**
+
+- Users need post-restart session recovery.
+- We want historical stats on the Stream Deck (session counts, total
+  permission requests today, etc.).
+
+**Effort to add later:** ~2 h. The `StateStore` class interface was
+designed so a SQLite-backed implementation is a drop-in swap (same
+`register / update / remove / focus / get / list` surface).
+
+---
+
+## 5. macOS Keychain-backed cookie storage
+
+**What:** Store the `claude.ai` session cookie (used by the plan-usage
+poller, Phase 5) in the macOS Keychain instead of a chmod 600 plain
+file at `~/.claudedeck/cookie`.
+
+**Status:** Skipped in v1.
+
+**Why:** Plain file is already chmod 600 (owner-only read/write), and
+Keychain integration requires Swift/ObjC bridging that breaks the
+"single Bun binary" distribution goal.
+
+**Reconsider when:**
+
+- Users complain about cookie theft by co-resident processes.
+- We're already shipping native macOS-Swift code for another reason.
+
+**Effort to add later:** ~2 h via `security` CLI shell-out; ~4 h via
+native Swift module.
