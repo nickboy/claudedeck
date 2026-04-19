@@ -46,9 +46,7 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
-      # Phase-0-only concession: no tests exist yet. Remove `|| true` in
-      # the first Phase 1 commit that adds real unit tests. See docs/ci.md.
-      - run: bun test --coverage || true
+      - run: bun test --coverage
 
   test-integration:
     runs-on: macos-latest
@@ -59,10 +57,7 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
-      # Phase-0-only concession: integration dir doesn't exist yet.
-      # Remove `|| true` in the first Phase 1 commit that adds real
-      # integration tests. See docs/ci.md.
-      - run: bun test daemon/test/integration || true
+      - run: bun test daemon/test/integration
 
   build:
     runs-on: macos-latest
