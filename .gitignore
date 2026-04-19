@@ -4,6 +4,10 @@ dist/
 .DS_Store
 bun.lockb.bak
 
+# bun build --compile intermediate artefacts (can be huge)
+*.bun-build
+.*.bun-build
+
 # Claude Code session metadata (local-only)
 .claude/
 

@@ -6,6 +6,7 @@ import type { CliIO } from "./claudedeck";
 import { type DoctorResult, formatDoctor } from "./doctor";
 
 export type Compiler = (entry: string, outfile: string) => Promise<number>;
+export type Codesigner = (path: string) => Promise<number>;
 export type Launchctl = (args: readonly string[]) => Promise<{ stdout: string; exitCode: number }>;
 
 export interface InstallOptions {
@@ -18,6 +19,15 @@ export interface InstallOptions {
   port?: number;
   /** Injection: in production spawns `bun build --compile`, in tests writes a stub. */
   compiler?: Compiler;
+  /**
+   * Injection: in production ad-hoc codesigns the compiled binary.
+   * Required on macOS Apple Silicon because unsigned ARM64 executables
+   * are SIGKILL'd at exec time, and Bun 1.3.12's built-in signing is
+   * broken (truncated signature, see oven-sh/bun#29120). Env var
+   * BUN_NO_CODESIGN_MACHO_BINARY=1 disables Bun's broken signer so
+   * ours doesn't collide.
+   */
+  codesigner?: Codesigner;
   /** Injection: in production spawns `launchctl`. */
   launchctl?: Launchctl;
   /** Injection: in production runs `runDoctor`. */
@@ -27,8 +37,22 @@ export interface InstallOptions {
 const defaultCompiler: Compiler = async (entry, outfile) => {
   const proc = Bun.spawn(
     ["bun", "build", "--compile", "--target=bun-darwin-arm64", entry, "--outfile", outfile],
-    { stdout: "pipe", stderr: "pipe" },
+    {
+      stdout: "pipe",
+      stderr: "pipe",
+      // Disable Bun 1.3.12's broken auto-signing — we'll codesign ourselves
+      // afterwards. See oven-sh/bun#29120.
+      env: { ...process.env, BUN_NO_CODESIGN_MACHO_BINARY: "1" },
+    },
   );
+  return await proc.exited;
+};
+
+const defaultCodesigner: Codesigner = async (path) => {
+  const proc = Bun.spawn(["codesign", "--sign", "-", "--force", path], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   return await proc.exited;
 };
 
@@ -41,6 +65,7 @@ const defaultLaunchctl: Launchctl = async (args) => {
 
 export async function runInstall(opts: InstallOptions, io: CliIO): Promise<number> {
   const compile = opts.compiler ?? defaultCompiler;
+  const codesign = opts.codesigner ?? defaultCodesigner;
   const launchctl = opts.launchctl ?? defaultLaunchctl;
   const doctorRun = opts.doctor;
 
@@ -56,6 +81,11 @@ export async function runInstall(opts: InstallOptions, io: CliIO): Promise<numbe
     return 1;
   }
   ensureExecutable(daemonBin);
+  const daemonSignCode = await codesign(daemonBin);
+  if (daemonSignCode !== 0) {
+    io.stderr(`codesign daemon failed with exit code ${daemonSignCode}\n`);
+    return 1;
+  }
 
   io.stdout(`compiling cli → ${cliBin}\n`);
   const cliCode = await compile(join(opts.repoRoot, "cli", "src", "claudedeck.ts"), cliBin);
@@ -64,6 +94,11 @@ export async function runInstall(opts: InstallOptions, io: CliIO): Promise<numbe
     return 1;
   }
   ensureExecutable(cliBin);
+  const cliSignCode = await codesign(cliBin);
+  if (cliSignCode !== 0) {
+    io.stderr(`codesign cli failed with exit code ${cliSignCode}\n`);
+    return 1;
+  }
 
   // Emulate runSetup without going back through runCli, so we can inject
   // the same binary path and launchctl function.

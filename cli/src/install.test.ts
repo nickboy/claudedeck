@@ -41,6 +41,8 @@ const baseOpts = (override: Partial<InstallOptions> = {}): InstallOptions => ({
     await Bun.write(outfile, "#!/bin/sh\necho stub\n");
     return 0;
   },
+  // Fake codesigner so tests don't invoke the real `codesign`.
+  codesigner: async (_path: string) => 0,
   // Fake doctor so we don't hit a real daemon.
   doctor: async () => [
     { name: "daemon-binary", ok: true, detail: "stub" },
@@ -94,6 +96,36 @@ describe("runInstall", () => {
     const code = await runInstall(baseOpts({ compiler: async () => 42 }), io);
     expect(code).toBe(1);
     expect(io.err).toContain("compile failed");
+  });
+
+  test("codesign is invoked once per compiled binary (daemon + cli)", async () => {
+    const io = captureOutput();
+    const signed: string[] = [];
+    const code = await runInstall(
+      baseOpts({
+        codesigner: async (path: string) => {
+          signed.push(path);
+          return 0;
+        },
+      }),
+      io,
+    );
+    expect(code).toBe(0);
+    expect(signed).toHaveLength(2);
+    expect(signed[0]).toContain("claudedeck-daemon");
+    expect(signed[1]).toMatch(/\/claudedeck$/);
+  });
+
+  test("codesign failure aborts install with non-zero exit", async () => {
+    const io = captureOutput();
+    const code = await runInstall(
+      baseOpts({
+        codesigner: async () => 3,
+      }),
+      io,
+    );
+    expect(code).toBe(1);
+    expect(io.err).toContain("codesign");
   });
 
   test("bin directory is created if missing", async () => {
