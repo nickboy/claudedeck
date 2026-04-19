@@ -50,10 +50,12 @@ describe("daemon HTTP server — /hooks/:event", () => {
     expect(store.get("s2")).toBeDefined();
   });
 
-  test("POST /hooks/UnknownEvent is accepted and no-ops", async () => {
-    const res = await postHook("WhoKnows", { session_id: "s1" });
+  test("POST /hooks/UnknownEvent auto-registers the session with idle state (permissive)", async () => {
+    const res = await postHook("WhoKnows", { session_id: "s1", cwd: "/tmp/u" });
     expect(res.status).toBe(200);
-    expect(store.list()).toHaveLength(0);
+    const session = store.get("s1");
+    expect(session?.state).toBe("idle");
+    expect(session?.cwd).toBe("/tmp/u");
   });
 
   test("GET /hooks/SessionStart returns 405", async () => {

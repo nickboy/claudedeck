@@ -1,11 +1,75 @@
 # ClaudeDeck
 
-Stream Deck MK.2 plugin + Bun background daemon for monitoring Claude Code
-sessions, relaying permission prompts to physical keys, and showing
-Claude Max plan usage. macOS + Ghostty.
+Stream Deck MK.2 plugin + Bun background daemon for monitoring Claude
+Code sessions, relaying permission prompts to physical keys, and showing
+Claude Max plan usage. macOS + Ghostty only.
 
-**Status:** Phase 0 scaffold. Not ready to use yet.
+**Status:** Phase 1 daemon shipped; Phase 2 (Stream Deck plugin scaffold)
+next.
 
-- Implementation plan: [`docs/plans/2026-04-19-phase-0.md`](docs/plans/2026-04-19-phase-0.md)
-- Attribution: [`NOTICE.md`](NOTICE.md)
-- License: [MIT](LICENSE)
+## Requirements
+
+- macOS (Apple Silicon)
+- [Bun](https://bun.sh) ≥ 1.2 — `brew install oven-sh/bun/bun`
+- Claude Code CLI
+- Stream Deck software ≥ 7.4 *(required only once Phase 2 lands)*
+- Elgato Stream Deck MK.2 (15 keys) *(same note)*
+
+## Install
+
+```bash
+git clone https://github.com/nickboy/claudedeck.git
+cd claudedeck
+./install.sh                     # full install incl. auto-start via launchd
+# or:
+./install.sh --skip-launchctl    # for local dev; you start the daemon yourself
+```
+
+The install compiles two binaries into `~/.local/bin/`
+(`claudedeck-daemon`, `claudedeck`), creates `~/.claudedeck/` with a
+default TOML config, installs Claude Code hook entries into
+`~/.claude/settings.local.json` (preserving your existing ones), writes
+the LaunchAgent plist, and runs `claudedeck doctor` at the end to
+confirm all systems green.
+
+Make sure `~/.local/bin` is on your `$PATH`.
+
+## Verify
+
+```bash
+claudedeck doctor           # prints a check table
+claudedeck test-roundtrip   # POSTs a synthetic hook, asserts WS round-trip
+claudedeck status           # GET /health on the live daemon
+```
+
+Once at least one Claude Code session has exchanged a message after
+install, `claudedeck status` will show `sessions >= 1`.
+
+## Dev workflow
+
+```bash
+make dev            # daemon in foreground
+make test           # bun test (121 tests at Phase 1.5)
+make doctor         # health check
+make roundtrip      # end-to-end smoke
+make install-dev    # install without launchd auto-start
+make uninstall      # clean everything
+```
+
+## Layout
+
+- `daemon/` — Bun HTTP + WebSocket server. Compiles to a single macOS
+  binary via `bun build --compile`.
+- `cli/` — `claudedeck` user-facing commands (`install`, `setup`,
+  `doctor`, `test-roundtrip`, `claude`, `status`, `logs`).
+- `hooks/` — Claude Code `settings.local.json` merger + LaunchAgent
+  plist builder (pure functions, both fully tested).
+- `plugin/` — Stream Deck plugin (Phase 2, not yet).
+- `docs/plans/` — phase-by-phase execution plans.
+- `docs/deferred.md` — scope reductions with reconsider triggers.
+- `docs/ci.md` — CI + branch protection / ruleset config.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE). Third-party attributions in
+[`NOTICE.md`](NOTICE.md).

@@ -1,8 +1,11 @@
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { installHooks, uninstallHooks } from "../../hooks/install";
 import { DEFAULT_LABEL, isLaunchAgentPlistOurs, writeLaunchAgentPlist } from "../../hooks/launchd";
+import { formatDoctor, runDoctor } from "./doctor";
+import { runInstall } from "./install";
+import { runRoundtrip } from "./roundtrip";
 
 export interface CliOptions {
   claudedeckDir: string;
@@ -26,21 +29,26 @@ export interface CliIO {
 const USAGE = `Usage: claudedeck <command> [...args]
 
 Commands:
+  install [--skip-launchctl]
+                        One-shot install: compiles daemon + CLI
+                        binaries into ~/.local/bin, runs setup,
+                        bootstraps LaunchAgent, then doctor.
   setup [--uninstall] [--skip-launchctl]
-                        Install (or uninstall) ClaudeDeck: creates
-                        ~/.claudedeck, writes default config.toml,
-                        installs Claude Code hook entries into
-                        ~/.claude/settings.local.json, installs the
-                        LaunchAgent plist. --uninstall reverses all
-                        of these without touching user-authored hooks.
-                        --skip-launchctl writes/removes the plist but
-                        does not run \`launchctl bootstrap/bootout\`
-                        (useful for dev / CI / Linux).
+                        Just the hooks + plist + LaunchAgent parts
+                        of install (doesn't compile binaries).
+                        --uninstall reverses without touching
+                        user-authored hooks.
+  doctor                Health report: daemon binary, daemon running,
+                        hooks installed, LaunchAgent loaded, Claude
+                        CLI on PATH, config valid. Exits non-zero
+                        if any check fails.
+  test-roundtrip        End-to-end smoke: spin up a daemon, POST a
+                        synthetic hook, assert the WS broadcast
+                        arrives. No Claude Code required.
   claude [args...]      Exec the real \`claude\` CLI with args passed
-                        through. Hooks observe the session through
-                        the daemon; no PTY wrapping.
+                        through.
   status [--port N]     GET http://127.0.0.1:<port>/health and print
-                        the response JSON. Defaults to port 9127.
+                        the response JSON.
   logs                  tail -f ~/.claudedeck/daemon.log.
   --help, -h            This message.
 `;
@@ -72,8 +80,14 @@ export async function runCli(
     case "help":
       io.stdout(USAGE);
       return 0;
+    case "install":
+      return runInstallCommand(rest, opts, io);
     case "setup":
       return runSetup(rest, opts, io);
+    case "doctor":
+      return runDoctorCommand(opts, io);
+    case "test-roundtrip":
+      return runRoundtrip({}, io);
     case "status":
       return runStatus(rest, opts, io);
     case "claude":
@@ -84,6 +98,54 @@ export async function runCli(
       io.stderr(`claudedeck: unknown command "${command}"\n\n${USAGE}`);
       return 1;
   }
+}
+
+async function runInstallCommand(
+  args: readonly string[],
+  opts: CliOptions,
+  io: CliIO,
+): Promise<number> {
+  const skipLaunchctl = args.includes("--skip-launchctl");
+  // Resolve repo root from the location of THIS file — survives both
+  // dev mode (cli/src/claudedeck.ts) and compiled binary (which embeds
+  // the tsx source via bun --compile).
+  const here = resolve(import.meta.dir ?? dirname(import.meta.path ?? "."));
+  // cli/src → repo root is two levels up.
+  const repoRoot = resolve(here, "..", "..");
+  const port = opts.port ?? 9127;
+  return runInstall(
+    {
+      repoRoot,
+      binDir: dirname(opts.binaryPath),
+      claudedeckDir: opts.claudedeckDir,
+      claudeSettingsPath: opts.claudeSettingsPath,
+      launchAgentsDir: opts.launchAgentsDir,
+      skipLaunchctl,
+      port,
+      doctor: () =>
+        runDoctor({
+          daemonBinaryPath: opts.binaryPath,
+          daemonUrl: `http://127.0.0.1:${port}/health`,
+          settingsPath: opts.claudeSettingsPath,
+          launchdLabel: "com.nickboy.claudedeck",
+          configPath: join(opts.claudedeckDir, "config.toml"),
+        }),
+    },
+    io,
+  );
+}
+
+async function runDoctorCommand(opts: CliOptions, io: CliIO): Promise<number> {
+  const port = opts.port ?? 9127;
+  const results = await runDoctor({
+    daemonBinaryPath: opts.binaryPath,
+    daemonUrl: `http://127.0.0.1:${port}/health`,
+    settingsPath: opts.claudeSettingsPath,
+    launchdLabel: "com.nickboy.claudedeck",
+    configPath: join(opts.claudedeckDir, "config.toml"),
+  });
+  io.stdout(`${formatDoctor(results)}\n`);
+  return results.every((r) => r.ok) ? 0 : 1;
 }
 
 async function runSetup(args: readonly string[], opts: CliOptions, io: CliIO): Promise<number> {

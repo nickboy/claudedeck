@@ -76,9 +76,36 @@ describe("dispatchHook", () => {
     expect(store.get("s1")?.state).toBe("idle");
   });
 
-  test("known event for unknown session does not crash", () => {
+  test("auto-registers an unknown session on UserPromptSubmit and applies state", () => {
     const store = makeStore();
-    expect(() => dispatchHook("UserPromptSubmit", { session_id: "ghost" }, store)).not.toThrow();
+    dispatchHook("UserPromptSubmit", { session_id: "s-late", cwd: "/live" }, store);
+    const session = store.get("s-late");
+    expect(session?.state).toBe("thinking");
+    expect(session?.cwd).toBe("/live");
+  });
+
+  test("auto-registers on PreToolUse too, with pendingPermission", () => {
+    const store = makeStore();
+    dispatchHook(
+      "PreToolUse",
+      { session_id: "s-late2", cwd: "/live", tool_name: "Bash", tool_input: { command: "ls" } },
+      store,
+    );
+    const session = store.get("s-late2");
+    expect(session?.state).toBe("tool");
+    expect(session?.pendingPermission?.toolName).toBe("Bash");
+  });
+
+  test("SessionEnd for unknown session does NOT auto-register", () => {
+    const store = makeStore();
+    dispatchHook("SessionEnd", { session_id: "never-seen" }, store);
+    expect(store.list()).toHaveLength(0);
+  });
+
+  test("missing cwd in auto-register leaves cwd as empty string", () => {
+    const store = makeStore();
+    dispatchHook("UserPromptSubmit", { session_id: "s-no-cwd" }, store);
+    expect(store.get("s-no-cwd")?.cwd).toBe("");
   });
 
   test("missing session_id is silently dropped", () => {
