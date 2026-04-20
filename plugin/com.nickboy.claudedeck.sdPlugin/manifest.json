@@ -1,0 +1,45 @@
+{
+  "Name": "ClaudeDeck",
+  "Version": "0.2.0",
+  "Author": "nickboy",
+  "Description": "Monitor Claude Code sessions on Stream Deck MK.2 via the ClaudeDeck daemon.",
+  "URL": "https://github.com/nickboy/claudedeck",
+  "UUID": "com.nickboy.claudedeck",
+  "SDKVersion": 2,
+  "OS": [
+    {
+      "Platform": "mac",
+      "MinimumVersion": "14"
+    }
+  ],
+  "Software": {
+    "MinimumVersion": "6.4"
+  },
+  "Icon": "icon",
+  "CodePath": "bin/plugin.js",
+  "Nodejs": {
+    "Version": "20",
+    "Debug": "enabled"
+  },
+  "Actions": [
+    {
+      "Name": "Placeholder",
+      "UUID": "com.nickboy.claudedeck.placeholder",
+      "Icon": "icon",
+      "Tooltip": "ClaudeDeck placeholder — reflects daemon bridge state.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "icon",
+          "TitleAlignment": "middle",
+          "FontSize": "14"
+        }
+      ]
+    }
+  ],
+  "Category": "Developer Tools",
+  "CategoryIcon": "icon",
+  "ApplicationsToMonitor": {
+    "mac": ["com.mitchellh.ghostty"]
+  }
+}
