@@ -68,7 +68,7 @@ describe("buildLaunchAgentPlist", () => {
     expect(plist).toContain("<!DOCTYPE plist PUBLIC");
   });
 
-  test("passes macOS `plutil -lint` validation", async () => {
+  test.skipIf(process.platform !== "darwin")("passes macOS `plutil -lint` validation", async () => {
     const target = join(dir, "validate.plist");
     writeLaunchAgentPlist(target, { binaryPath: "/x", logPath: "/y" });
     const proc = Bun.spawn(["plutil", "-lint", target], {

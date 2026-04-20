@@ -5,10 +5,20 @@ branch protection on `main`, and the known Phase-0 concessions.
 
 ## Jobs in `.github/workflows/ci.yml`
 
-All jobs run on `macos-latest` (needed for node-pty behaviour, launchd
-smoke, and Bun build parity with Nick's dev machine). Branch protection
-on `main` requires **all six** contexts below to pass before a PR can be
-merged.
+Five of six jobs run on `ubuntu-latest`; **only `build`** runs on
+`macos-latest` because `--target=bun-darwin-arm64` + \`codesign\`
+require macOS. The `plutil -lint` check in `hooks/launchd.test.ts`
+self-skips on non-Darwin via `test.skipIf(process.platform !==
+"darwin")`. Branch protection on `main` requires **all six** contexts
+below to pass before a PR can be merged.
+
+### Why not all macos-latest?
+
+\`macos-latest\` runners are billed at **10× the per-minute rate** of
+\`ubuntu-latest\`. Keeping cheap jobs on ubuntu drops per-run cost by
+~75% without sacrificing coverage (the TypeScript + Bun + unit test
+behaviour is identical; only platform-specific paths benefit from a
+mac runner).
 
 | Job                | Purpose                                                                 |
 | ------------------ | ----------------------------------------------------------------------- |
