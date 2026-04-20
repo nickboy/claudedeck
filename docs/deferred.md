@@ -75,7 +75,7 @@ flag.
 
 ---
 
-## 3. Blocking permission round-trip on the hook HTTP endpoint
+## 3. Blocking permission round-trip on the hook HTTP endpoint — IMPLEMENTED in Phase 4
 
 **What:** When `PreToolUse` POSTs to `http://127.0.0.1:9127/hooks/PreToolUse`,
 the daemon holds the HTTP response open, broadcasts
@@ -86,9 +86,9 @@ The hook script then echoes that body to its own stdout so Claude Code
 reads the decision and acts. Claude is paused until a physical key is
 pressed.
 
-**Status:** Deferred in Phase 1 (2026-04-19) — **daemon tracks
-`pendingPermission` in the state store but the hook socket still
-exits 0 immediately (fire-and-forget).**
+**Status:** Implemented on branch `feat/phase-4-permission` — see
+`docs/plans/2026-04-19-phase-4-permission.md`. This section is kept
+for history; entries 1, 2, 4, 5, 6 below are still deferred.
 
 **Why:** In Phase 1 there is no Stream Deck plugin connected to the
 daemon yet (plugin scaffold is Phase 2, permission keys are Phase 4).
