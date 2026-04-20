@@ -1,6 +1,6 @@
 {
   "Name": "ClaudeDeck",
-  "Version": "0.2.0",
+  "Version": "0.2.0.0",
   "Author": "nickboy",
   "Description": "Monitor Claude Code sessions on Stream Deck MK.2 via the ClaudeDeck daemon.",
   "URL": "https://github.com/nickboy/claudedeck",
@@ -32,13 +32,13 @@
         {
           "Image": "icon",
           "TitleAlignment": "middle",
-          "FontSize": "14"
+          "FontSize": 14
         }
       ]
     },
     {
       "Name": "Session Slot",
-      "UUID": "com.nickboy.claudedeck.sessionSlot",
+      "UUID": "com.nickboy.claudedeck.session-slot",
       "Icon": "icon",
       "Tooltip": "Displays one Claude Code session.",
       "SupportedInMultiActions": false,
@@ -46,7 +46,7 @@
         {
           "Image": "icon",
           "TitleAlignment": "middle",
-          "FontSize": "12"
+          "FontSize": 12
         }
       ]
     },
@@ -60,7 +60,7 @@
         {
           "Image": "icon",
           "TitleAlignment": "middle",
-          "FontSize": "14"
+          "FontSize": 14
         }
       ]
     },
@@ -74,7 +74,7 @@
         {
           "Image": "icon",
           "TitleAlignment": "middle",
-          "FontSize": "14"
+          "FontSize": 14
         }
       ]
     },
@@ -88,13 +88,13 @@
         {
           "Image": "icon",
           "TitleAlignment": "middle",
-          "FontSize": "14"
+          "FontSize": 14
         }
       ]
     },
     {
       "Name": "Plan Usage",
-      "UUID": "com.nickboy.claudedeck.planUsage",
+      "UUID": "com.nickboy.claudedeck.plan-usage",
       "Icon": "icon",
       "Tooltip": "Claude Max plan usage — click to cycle metrics.",
       "SupportedInMultiActions": false,
@@ -102,7 +102,7 @@
         {
           "Image": "icon",
           "TitleAlignment": "middle",
-          "FontSize": "12"
+          "FontSize": 12
         }
       ]
     },
@@ -116,7 +116,7 @@
         {
           "Image": "icon",
           "TitleAlignment": "middle",
-          "FontSize": "14"
+          "FontSize": 14
         }
       ]
     }
