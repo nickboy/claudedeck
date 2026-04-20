@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { installHooks, uninstallHooks } from "../../hooks/install";
 import { DEFAULT_LABEL, isLaunchAgentPlistOurs, writeLaunchAgentPlist } from "../../hooks/launchd";
-import { type LineReader, runCookieSet } from "./cookieSet";
 import { formatDoctor, runDoctor } from "./doctor";
 import { runInstall } from "./install";
 import { runRoundtrip } from "./roundtrip";
@@ -20,15 +19,6 @@ export interface CliOptions {
   runLaunchctl: boolean;
   /** HTTP port the hook entries and `status` command will target. */
   port?: number;
-  /**
-   * Where to write the claude.ai cookie. Defaults to
-   * `<claudedeckDir>/cookie`. Tests override this to stay under a tmpdir.
-   */
-  cookiePath?: string;
-  /**
-   * Injection for `cookie-set` so tests can bypass stdin.
-   */
-  cookieReader?: LineReader;
 }
 
 export interface CliIO {
@@ -64,9 +54,6 @@ Commands:
   status [--port N]     GET http://127.0.0.1:<port>/health and print
                         the response JSON.
   logs                  tail -f ~/.claudedeck/daemon.log.
-  cookie-set            Prompt for a claude.ai sessionKey and write it
-                        chmod-600 to ~/.claudedeck/cookie. Needed by the
-                        plan-usage poller (Phase 5).
   --help, -h            This message.
 `;
 
@@ -111,8 +98,6 @@ export async function runCli(
       return runClaude(rest, io);
     case "logs":
       return runLogs(opts, io);
-    case "cookie-set":
-      return runCookieSetCommand(opts, io);
     default:
       io.stderr(`claudedeck: unknown command "${command}"\n\n${USAGE}`);
       return 1;
@@ -148,7 +133,6 @@ async function runInstallCommand(
           settingsPath: opts.claudeSettingsPath,
           launchdLabel: "com.nickboy.claudedeck",
           configPath: join(opts.claudedeckDir, "config.toml"),
-          cookiePath: opts.cookiePath ?? join(opts.claudedeckDir, "cookie"),
         }),
     },
     io,
@@ -173,7 +157,6 @@ async function runDoctorCommand(opts: CliOptions, io: CliIO): Promise<number> {
     settingsPath: opts.claudeSettingsPath,
     launchdLabel: "com.nickboy.claudedeck",
     configPath: join(opts.claudedeckDir, "config.toml"),
-    cookiePath: opts.cookiePath ?? join(opts.claudedeckDir, "cookie"),
   });
   io.stdout(`${formatDoctor(results)}\n`);
   return results.every((r) => r.ok) ? 0 : 1;
@@ -283,11 +266,6 @@ async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
   const code = await proc.exited;
   if (code !== 0) io.stderr(`claude exited with code ${code}\n`);
   return code;
-}
-
-async function runCookieSetCommand(opts: CliOptions, io: CliIO): Promise<number> {
-  const cookiePath = opts.cookiePath ?? join(opts.claudedeckDir, "cookie");
-  return runCookieSet({ cookiePath, readLine: opts.cookieReader }, io);
 }
 
 async function runLogs(opts: CliOptions, io: CliIO): Promise<number> {
