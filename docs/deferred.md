@@ -75,6 +75,25 @@ flag.
 
 ---
 
+## 5.2. Real Anthropic OAuth usage endpoint — IMPLEMENTED
+
+Originally deferred in Phase 5.1 with a stub fetcher. Now implemented
+in `daemon/src/claudeAiFetcher.ts`:
+
+- Endpoint: `GET https://api.anthropic.com/api/oauth/usage`
+- Auth: OAuth access token from macOS Keychain service
+  `Claude Code-credentials` (written by `claude login`), passed as
+  `Authorization: Bearer ...`.
+- Required `anthropic-beta: oauth-2025-04-20` header set.
+- Response parsed into three metrics: `fiveHour`, `sevenDay`,
+  `extraUsage`.
+- Defensive field-name handling (snake_case / camelCase variants).
+
+Protocol knowledge borrowed from AgentDeck (see NOTICE.md); the
+implementation itself is original.
+
+---
+
 ## 3. Blocking permission round-trip on the hook HTTP endpoint — IMPLEMENTED in Phase 4
 
 **What:** When `PreToolUse` POSTs to `http://127.0.0.1:9127/hooks/PreToolUse`,
