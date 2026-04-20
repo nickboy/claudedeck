@@ -94,12 +94,28 @@ export interface SessionSlotActionDeps {
    */
   getFocusedSessionId: () => string | undefined;
   /**
-   * Resolves a Stream Deck action context to the 0-indexed slot it
-   * occupies on the MK.2. Stream Deck's SDK exposes coordinates
-   * (`action.coordinates`) on the event payload; the entry wires this
-   * mapping up using the plugin's key layout.
+   * Optional resolver from a Stream Deck action context id to the
+   * 0-indexed slot it occupies on the MK.2. Defaults to the
+   * coordinate-based helper (`slotFromCoordinates`) applied on each
+   * event's `action.coordinates`. Override for tests or custom
+   * layouts.
    */
-  slotForAction: (actionId: string) => number | undefined;
+  slotForAction?: (actionId: string) => number | undefined;
+}
+
+/**
+ * Map MK.2 key coordinates to the 0-indexed slot number. Keys on rows
+ * 0-1 (the top two rows) map to slots 0-9 in reading order (left→right,
+ * top→bottom). Row 2 is reserved for permission / plan / menu keys and
+ * returns undefined here, leaving its display handled by other actions.
+ */
+export function slotFromCoordinates(
+  coords: { column: number; row: number } | undefined,
+): number | undefined {
+  if (!coords) return undefined;
+  if (coords.row < 0 || coords.row > 1) return undefined;
+  if (coords.column < 0 || coords.column > 4) return undefined;
+  return coords.row * 5 + coords.column;
 }
 
 /**
@@ -113,8 +129,17 @@ export class SessionSlotAction extends SingletonAction {
     super();
   }
 
+  private slotFor(ev: { action: { id: string; coordinates?: { column: number; row: number } } }):
+    | number
+    | undefined {
+    if (this.deps.slotForAction) return this.deps.slotForAction(ev.action.id);
+    return slotFromCoordinates(ev.action.coordinates);
+  }
+
   override async onWillAppear(ev: WillAppearEvent): Promise<void> {
-    const slot = this.deps.slotForAction(ev.action.id);
+    const slot = this.slotFor(
+      ev as { action: { id: string; coordinates?: { column: number; row: number } } },
+    );
     if (slot === undefined) {
       const { title } = renderSessionSlot(undefined, undefined);
       await ev.action.setTitle(title);
@@ -126,7 +151,9 @@ export class SessionSlotAction extends SingletonAction {
   }
 
   override async onKeyDown(ev: KeyDownEvent): Promise<void> {
-    const slot = this.deps.slotForAction(ev.action.id);
+    const slot = this.slotFor(
+      ev as { action: { id: string; coordinates?: { column: number; row: number } } },
+    );
     if (slot === undefined) return;
     const session = this.deps.manager.sessionAt(slot);
     if (!session) return;

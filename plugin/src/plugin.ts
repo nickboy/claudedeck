@@ -4,6 +4,14 @@ import streamDeck, {
   type WillAppearEvent,
   action,
 } from "@elgato/streamdeck";
+import type {
+  PlanMetric,
+  PlanMetricKey,
+  PlanUsageSnapshot,
+  SessionSnapshot,
+  WsEvent,
+} from "../../daemon/src/types";
+import { type MenuView, renderMenu } from "./actions/menu";
 import {
   PERMISSION_DECISION,
   type PendingPermissionTarget,
@@ -11,13 +19,24 @@ import {
   renderPermissionKey,
 } from "./actions/permission";
 import { renderPlaceholder } from "./actions/placeholder";
+import { cyclePlanMode, renderPlanUsage } from "./actions/planUsage";
+import { SessionSlotAction, renderSessionSlot, slotFromCoordinates } from "./actions/sessionSlot";
 import { BridgeClient, type BridgeState } from "./bridgeClient";
+import { SessionSlotManager } from "./sessionSlots";
 
 const bridge = new BridgeClient();
+const slotManager = new SessionSlotManager({ now: () => Date.now() });
 
-// Module-level pending-permission target. Updated by bridge events and
-// consumed by the three permission actions on their next render cycle.
+// Module-level shared state written by bridge events, read by action
+// render cycles. Keeping it flat keeps each action class tiny.
+let focusedSessionId: string | undefined;
 let pendingTarget: PendingPermissionTarget | undefined;
+let planMetrics: PlanMetric[] = [];
+let planMode: PlanMetricKey = "session5h";
+let planError: string | undefined;
+let menuView: MenuView = "default";
+
+// ─── Placeholder ─────────────────────────────────────────────────────
 
 @action({ UUID: "com.nickboy.claudedeck.placeholder" })
 class PlaceholderAction extends SingletonAction {
@@ -26,6 +45,8 @@ class PlaceholderAction extends SingletonAction {
     await ev.action.setTitle(title);
   }
 }
+
+// ─── Permission keys ─────────────────────────────────────────────────
 
 abstract class PermissionAction extends SingletonAction {
   abstract readonly kind: PermissionKind;
@@ -61,12 +82,62 @@ class PermissionAlwaysAction extends PermissionAction {
   readonly kind: PermissionKind = "always";
 }
 
+// ─── Plan usage (key 14) ─────────────────────────────────────────────
+
+@action({ UUID: "com.nickboy.claudedeck.planUsage" })
+class PlanUsageAction extends SingletonAction {
+  override async onWillAppear(ev: WillAppearEvent): Promise<void> {
+    const { title } = renderPlanUsage(planMetrics, planMode, planError);
+    await ev.action.setTitle(title);
+  }
+
+  override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+    const keys = planMetrics.map((m) => m.key);
+    if (keys.length === 0) return;
+    planMode = cyclePlanMode(keys, planMode);
+    await ev.action.setTitle(renderPlanUsage(planMetrics, planMode, planError).title);
+  }
+}
+
+// ─── Menu (key 15) ───────────────────────────────────────────────────
+
+@action({ UUID: "com.nickboy.claudedeck.menu" })
+class MenuAction extends SingletonAction {
+  override async onWillAppear(ev: WillAppearEvent): Promise<void> {
+    const { title } = renderMenu({
+      sessions: slotManager.size(),
+      bridgeState: bridge.state,
+      view: menuView,
+    });
+    await ev.action.setTitle(title);
+  }
+
+  override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+    menuView = menuView === "default" ? "diag" : "default";
+    const { title } = renderMenu({
+      sessions: slotManager.size(),
+      bridgeState: bridge.state,
+      view: menuView,
+    });
+    await ev.action.setTitle(title);
+  }
+}
+
+// ─── Instances + repaint helpers ─────────────────────────────────────
+
 const placeholderAction = new PlaceholderAction();
+const sessionSlotAction = new SessionSlotAction({
+  bridge,
+  manager: slotManager,
+  getFocusedSessionId: () => focusedSessionId,
+});
 const permissionActions = [
   new PermissionYesAction(),
   new PermissionNoAction(),
   new PermissionAlwaysAction(),
 ];
+const planUsageAction = new PlanUsageAction();
+const menuAction = new MenuAction();
 
 async function repaintPermissions(): Promise<void> {
   for (const inst of permissionActions) {
@@ -74,6 +145,32 @@ async function repaintPermissions(): Promise<void> {
     for (const visible of inst.actions) await visible.setTitle(title);
   }
 }
+
+async function repaintSlots(): Promise<void> {
+  for (const visible of sessionSlotAction.actions) {
+    const key = visible as { coordinates?: { column: number; row: number } };
+    const slot = slotFromCoordinates(key.coordinates);
+    const session = slot === undefined ? undefined : slotManager.sessionAt(slot);
+    const { title } = renderSessionSlot(session, focusedSessionId);
+    await visible.setTitle(title);
+  }
+}
+
+async function repaintPlan(): Promise<void> {
+  const { title } = renderPlanUsage(planMetrics, planMode, planError);
+  for (const visible of planUsageAction.actions) await visible.setTitle(title);
+}
+
+async function repaintMenu(): Promise<void> {
+  const { title } = renderMenu({
+    sessions: slotManager.size(),
+    bridgeState: bridge.state,
+    view: menuView,
+  });
+  for (const visible of menuAction.actions) await visible.setTitle(title);
+}
+
+// ─── Bridge subscriptions ────────────────────────────────────────────
 
 bridge.on("state", async (state: BridgeState) => {
   const { title, highlight } = renderPlaceholder(state);
@@ -83,24 +180,82 @@ bridge.on("state", async (state: BridgeState) => {
       await (visible as { showOk: () => Promise<void> }).showOk();
     }
   }
+  await repaintMenu();
 });
 
-bridge.on(
-  "event",
-  async (evt: { type?: string; sessionId?: string; permission?: { toolName?: string } }) => {
-    if (evt.type === "permission:pending" && evt.sessionId && evt.permission?.toolName) {
-      pendingTarget = { sessionId: evt.sessionId, toolName: evt.permission.toolName };
-      await repaintPermissions();
-    } else if (evt.type === "permission:resolved" || evt.type === "session:remove") {
-      if (!evt.sessionId || evt.sessionId === pendingTarget?.sessionId) {
+bridge.on("event", async (event: WsEvent) => {
+  switch (event.type) {
+    case "session:update": {
+      const session = (event as { session: SessionSnapshot }).session;
+      slotManager.upsert(session);
+      await repaintSlots();
+      await repaintMenu();
+      return;
+    }
+    case "session:remove": {
+      const sessionId = (event as { sessionId: string }).sessionId;
+      slotManager.remove(sessionId);
+      if (sessionId === pendingTarget?.sessionId) {
         pendingTarget = undefined;
         await repaintPermissions();
       }
+      if (sessionId === focusedSessionId) focusedSessionId = undefined;
+      await repaintSlots();
+      await repaintMenu();
+      return;
     }
-  },
-);
+    case "session:focus": {
+      focusedSessionId = (event as { sessionId: string }).sessionId;
+      await repaintSlots();
+      return;
+    }
+    case "permission:pending": {
+      const perm = event as {
+        sessionId: string;
+        permission: { toolName: string };
+      };
+      if (perm.sessionId && perm.permission?.toolName) {
+        pendingTarget = {
+          sessionId: perm.sessionId,
+          toolName: perm.permission.toolName,
+        };
+        await repaintPermissions();
+      }
+      return;
+    }
+    case "permission:resolved": {
+      pendingTarget = undefined;
+      await repaintPermissions();
+      return;
+    }
+    case "plan:update": {
+      const snap = (event as { snapshot: PlanUsageSnapshot }).snapshot;
+      planMetrics = snap.metrics;
+      planError = undefined;
+      await repaintPlan();
+      return;
+    }
+    case "plan:error": {
+      const reason = (event as { reason: string }).reason;
+      planError = reason;
+      await repaintPlan();
+      return;
+    }
+  }
+});
+
+slotManager.on("evicted", (sessionId: string) => {
+  if (focusedSessionId === sessionId) focusedSessionId = undefined;
+  void repaintSlots();
+  void repaintMenu();
+});
+
+// ─── Register + start ───────────────────────────────────────────────
 
 streamDeck.actions.registerAction(placeholderAction);
+streamDeck.actions.registerAction(sessionSlotAction);
 for (const inst of permissionActions) streamDeck.actions.registerAction(inst);
+streamDeck.actions.registerAction(planUsageAction);
+streamDeck.actions.registerAction(menuAction);
 bridge.start();
 await streamDeck.connect();
