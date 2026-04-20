@@ -1,5 +1,5 @@
 import type { StateStore } from "./stateStore";
-import type { PendingPermission, SessionState } from "./types";
+import type { PendingPermission, PermissionDecision, SessionState } from "./types";
 
 export interface HookPayload {
   session_id?: string;
@@ -9,24 +9,52 @@ export interface HookPayload {
   [key: string]: unknown;
 }
 
+/**
+ * Callback invoked by the daemon's HTTP-hook handler so the PreToolUse
+ * responder can resolve the still-open HTTP response with a
+ * hook-specific output JSON body. Supplied by `server.ts`; unit tests
+ * pass a spy.
+ */
+export type HookRespond = (body: Record<string, unknown>) => void;
+
 const DIRECT_STATE: Record<string, SessionState> = {
   UserPromptSubmit: "thinking",
   PostToolUse: "thinking",
   Stop: "done",
 };
 
+function permissionResponseBody(
+  decision: PermissionDecision,
+  reason?: string,
+): Record<string, unknown> {
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: decision,
+      permissionDecisionReason: reason ?? `Stream Deck ${decision}`,
+    },
+  };
+}
+
 /**
  * Apply a Claude Code hook event to the state store. Pure function.
  *
  * Sessions auto-register on any observed event (except SessionEnd) so
  * the daemon picks up sessions that were already running when it
- * started. This closes the "mid-session sessions are invisible" hole
- * from Phase 1. Missing session_id payloads are ignored; unknown event
- * names are ignored for known sessions. Phase 1 fire-and-forget
- * semantics preserved — blocking permission round-trip deferred (see
- * docs/deferred.md §3).
+ * started. Missing session_id payloads are ignored; unknown event
+ * names are ignored for known sessions.
+ *
+ * `respond` is optional. When present (Phase 4+ flow), PreToolUse
+ * wires a real callback that writes the hookSpecificOutput body back
+ * through the HTTP response. When absent (tests / non-PreToolUse
+ * events), a no-op stub is used.
  */
-export function dispatchHook(event: string, payload: HookPayload, store: StateStore): void {
+export function dispatchHook(
+  event: string,
+  payload: HookPayload,
+  store: StateStore,
+  respond?: HookRespond,
+): void {
   const sessionId = payload.session_id;
   if (!sessionId) return;
 
@@ -57,11 +85,14 @@ export function dispatchHook(event: string, payload: HookPayload, store: StateSt
         toolName: typeof payload.tool_name === "string" ? payload.tool_name : "",
         toolInput: payload.tool_input,
         hookEventName: "PreToolUse",
-        respond: () => {
-          // Fire-and-forget in Phase 1. Real blocking respond arrives
-          // when the plugin can actually answer (Phase 4). See
-          // docs/deferred.md §3 for the re-enable plan.
-        },
+        respond: respond
+          ? (decision: PermissionDecision, reason?: string) =>
+              respond(permissionResponseBody(decision, reason))
+          : () => {
+              // Legacy fire-and-forget (Phase 1 / tests without
+              // responder). Kept so code paths that don't opt-in to
+              // blocking semantics still work.
+            },
       };
       store.update(sessionId, { state: "tool", pendingPermission });
       return;
