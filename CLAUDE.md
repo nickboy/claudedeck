@@ -112,6 +112,15 @@ it live in `docs/ci.md`.
   first Phase 1 commit that adds real tests.**
 - Add `~/.bun/bin` to `$PATH` before Phase 2 `streamdeck create`.
 
+## Known limitations (read before diagnosing)
+
+- **Hook config is read once per Claude session.** Sessions started
+  before `install.sh` ran will continue using their pre-install
+  settings and won't route hooks to the daemon. `claudedeck status`
+  staying at 0 sessions after install usually means the tester is
+  watching pre-install Claude sessions — open a new `claude` to
+  verify. See `docs/deferred.md` §5.
+
 ## Scope (v1)
 
 In: MK.2 (15 keys), Ghostty, macOS, 10 parallel Claude Code sessions
