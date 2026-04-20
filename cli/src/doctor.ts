@@ -1,4 +1,4 @@
-import { constants, accessSync, existsSync, readFileSync } from "node:fs";
+import { constants, accessSync, existsSync, readFileSync, statSync } from "node:fs";
 import { loadConfig } from "../../daemon/src/config";
 import { CLAUDEDECK_HOOK_TAG, HOOK_EVENTS } from "../../hooks/install";
 
@@ -130,6 +130,34 @@ export async function checkClaudeCli(opts: WhichOpts = {}): Promise<DoctorResult
   return { name: "claude-cli", ok: true, detail: result.stdout.trim() };
 }
 
+/**
+ * Green when `~/.claudedeck/cookie` exists and has mode 0600; red otherwise.
+ * Missing file is red (plan poller will emit `plan:error` until a cookie is set).
+ */
+export function checkCookieConfigured(path: string): DoctorResult {
+  if (!existsSync(path)) {
+    return {
+      name: "cookie-configured",
+      ok: false,
+      detail: `missing ${path} (run \`claudedeck cookie-set\`)`,
+    };
+  }
+  try {
+    const mode = statSync(path).mode & 0o777;
+    if (mode !== 0o600) {
+      return {
+        name: "cookie-configured",
+        ok: false,
+        detail: `mode ${mode.toString(8).padStart(3, "0")} (expected 600) at ${path}`,
+      };
+    }
+    return { name: "cookie-configured", ok: true, detail: path };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { name: "cookie-configured", ok: false, detail: msg };
+  }
+}
+
 export function checkConfig(path: string): DoctorResult {
   try {
     loadConfig(path);
@@ -149,18 +177,20 @@ export interface DoctorOpts {
   launchctl?: Proc;
   which?: Proc;
   configPath: string;
+  cookiePath: string;
 }
 
 export async function runDoctor(opts: DoctorOpts): Promise<DoctorResult[]> {
-  const [binary, daemon, hooks, launchd, claudeCli, config] = await Promise.all([
+  const [binary, daemon, hooks, launchd, claudeCli, config, cookie] = await Promise.all([
     Promise.resolve(checkDaemonBinary(opts.daemonBinaryPath)),
     checkDaemonRunning({ url: opts.daemonUrl, fetch: opts.daemonFetch }),
     Promise.resolve(checkHooksInstalled(opts.settingsPath)),
     checkLaunchd({ label: opts.launchdLabel, launchctl: opts.launchctl }),
     checkClaudeCli({ which: opts.which }),
     Promise.resolve(checkConfig(opts.configPath)),
+    Promise.resolve(checkCookieConfigured(opts.cookiePath)),
   ]);
-  return [binary, daemon, hooks, launchd, claudeCli, config];
+  return [binary, daemon, hooks, launchd, claudeCli, config, cookie];
 }
 
 export function formatDoctor(results: DoctorResult[]): string {

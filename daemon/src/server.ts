@@ -20,6 +20,12 @@ export interface ServerOptions {
 export interface DaemonServer {
   port: number;
   close: () => Promise<void>;
+  /**
+   * Send an event to every connected WebSocket subscriber. Exposed so
+   * ancillary producers (e.g. PlanUsagePoller) can publish without going
+   * through the stateStore.
+   */
+  broadcast: (event: WsEvent) => void;
 }
 
 interface WsData {
@@ -122,6 +128,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         server.stop(true);
         resolve();
       }),
+    broadcast,
   };
 }
 

@@ -178,6 +178,53 @@ but hooks have never been received.
 **Effort to add detection:** ~1 h for the doctor check. Full upstream
 hot-reload is out of our hands.
 
+## 5.2 Real claude.ai plan-usage endpoint adapter
+
+**What:** Replace the placeholder URL + JSON shape in
+`daemon/src/claudeAiFetcher.ts` with the real claude.ai endpoint that
+returns Claude Max plan usage (5h session, weekly all/Sonnet/Design,
+daily routines).
+
+**Status:** Deferred in Phase 5 (2026-04-19). The fetcher currently
+targets `https://claude.ai/api/organizations` and expects a shape
+aligned with `parsePlanUsageResponse`'s fixture. The poller, wire-up,
+and WS contract (`plan:update` / `plan:error`) are fully in place, so
+swapping the adapter is a localised change.
+
+**Why deferred:** The exact endpoint URL and JSON shape aren't
+public. Nick needs to capture them from a logged-in claude.ai
+session (DevTools network tab) before we can write an accurate
+parser.
+
+**Reconsider when:** Nick has captured a real response payload. At
+that point, update `parsePlanUsageResponse` and its fixture in
+`claudeAiFetcher.test.ts` in lockstep. No change needed to the
+poller, bootstrap, or WS contract.
+
+**Effort to add later:** ~1 h once the shape is known (adapter is
+already pure and well-tested).
+
+---
+
+## 5.3 Poller retry / backoff
+
+**What:** On a run of consecutive `plan:error` events, back off the
+polling interval with jitter and cap so a broken endpoint doesn't
+flood the WS with error events every 60s.
+
+**Status:** Deferred in Phase 5 (2026-04-19). Current policy is
+emit-an-error-and-wait-next-tick — simple and good enough while the
+endpoint is being stabilised.
+
+**Reconsider when:** Real deployment shows error floods, or the
+plugin starts UX-ifying the error stream (e.g. turning keys red after
+N consecutive failures).
+
+**Effort to add later:** ~1 h (exponential backoff with jitter, cap
+around the configured interval × 8).
+
+---
+
 ## 6. macOS Keychain-backed cookie storage
 
 **What:** Store the `claude.ai` session cookie (used by the plan-usage

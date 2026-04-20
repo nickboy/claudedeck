@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   checkClaudeCli,
   checkConfig,
+  checkCookieConfigured,
   checkDaemonBinary,
   checkDaemonRunning,
   checkHooksInstalled,
@@ -199,8 +200,39 @@ describe("checkConfig", () => {
   });
 });
 
+describe("checkCookieConfigured", () => {
+  test("green when file exists with mode 0600", () => {
+    const path = join(dir, "cookie");
+    writeFileSync(path, "abc");
+    chmodSync(path, 0o600);
+    const result = checkCookieConfigured(path);
+    expect(result.ok).toBe(true);
+    expect(result.name).toBe("cookie-configured");
+    expect(result.detail).toContain(path);
+  });
+
+  test("red when file does not exist", () => {
+    const result = checkCookieConfigured(join(dir, "nope"));
+    expect(result.ok).toBe(false);
+    expect(result.detail).toMatch(/missing/);
+    expect(result.detail).toContain("cookie-set");
+  });
+
+  test("red when mode is not 0600", () => {
+    const path = join(dir, "cookie");
+    writeFileSync(path, "abc");
+    chmodSync(path, 0o644);
+    const result = checkCookieConfigured(path);
+    expect(result.ok).toBe(false);
+    expect(result.detail).toMatch(/644/);
+  });
+});
+
 describe("runDoctor", () => {
   test("runs all checks and aggregates results", async () => {
+    const cookiePath = join(dir, "cookie");
+    writeFileSync(cookiePath, "abc");
+    chmodSync(cookiePath, 0o600);
     const results = await runDoctor({
       daemonBinaryPath: join(dir, "no-bin"),
       daemonUrl: "http://unused",
@@ -210,11 +242,13 @@ describe("runDoctor", () => {
       launchctl: async () => ({ stdout: "com.nickboy.claudedeck 999 0", exitCode: 0 }),
       which: async () => ({ stdout: "/usr/local/bin/claude", exitCode: 0 }),
       configPath: join(dir, "config.toml"),
+      cookiePath,
     });
     expect(results.map((r) => r.name).sort()).toEqual(
       [
         "claude-cli",
         "config",
+        "cookie-configured",
         "daemon-binary",
         "daemon-running",
         "hooks-installed",
@@ -229,5 +263,6 @@ describe("runDoctor", () => {
     expect(byName.launchd?.ok).toBe(true);
     expect(byName["claude-cli"]?.ok).toBe(true);
     expect(byName.config?.ok).toBe(true);
+    expect(byName["cookie-configured"]?.ok).toBe(true);
   });
 });
