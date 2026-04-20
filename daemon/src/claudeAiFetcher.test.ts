@@ -1,143 +1,189 @@
 import { describe, expect, test } from "bun:test";
-import { createClaudeAiFetcher, parsePlanUsageResponse } from "./claudeAiFetcher";
-import type { PlanUsageSnapshot } from "./types";
+import {
+  type CredentialsReader,
+  type HttpFetch,
+  loadAccessToken,
+  makeClaudeAiFetcher,
+  parsePlanUsageResponse,
+} from "./claudeAiFetcher";
 
-describe("createClaudeAiFetcher", () => {
-  test("returns error without httpFetch call when cookie is empty", async () => {
-    let called = 0;
-    const fetcher = createClaudeAiFetcher({
-      httpFetch: async () => {
-        called += 1;
-        return new Response("nope", { status: 200 });
-      },
-      clock: () => 1,
-    });
-    const result = await fetcher("");
-    expect(called).toBe(0);
-    expect("error" in result && result.error).toMatch(/cookie/i);
+const okCreds: CredentialsReader = async () => ({
+  stdout: JSON.stringify({ claudeAiOauth: { accessToken: "tok-abc", expiresAt: 99999 } }),
+  stderr: "",
+  exitCode: 0,
+});
+
+const missingCreds: CredentialsReader = async () => ({
+  stdout: "",
+  stderr: "password not found",
+  exitCode: 44,
+});
+
+const goodResponseJson = {
+  five_hour: { utilization: 14, resets_at: "2026-04-19T17:00:00Z" },
+  seven_day: { utilization: 32, resets_at: "2026-04-26T00:00:00Z" },
+  extra_usage: { is_enabled: true, monthly_limit: 60, used_credits: 12, utilization: 20 },
+};
+
+const makeHttp =
+  (body: unknown, status = 200): HttpFetch =>
+  async () =>
+    new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+
+describe("loadAccessToken", () => {
+  test("reads token from JSON blob under claudeAiOauth.accessToken", async () => {
+    const out = await loadAccessToken(okCreds);
+    expect(out).toEqual({ accessToken: "tok-abc", expiresAt: 99999 });
   });
 
-  test("returns error on non-2xx HTTP response", async () => {
-    const fetcher = createClaudeAiFetcher({
-      httpFetch: async () => new Response("forbidden", { status: 403 }),
-      clock: () => 1,
+  test("tolerates snake_case field names", async () => {
+    const snake: CredentialsReader = async () => ({
+      stdout: JSON.stringify({ claudeAiOauth: { access_token: "xyz", expires_at: 111 } }),
+      stderr: "",
+      exitCode: 0,
     });
-    const result = await fetcher("abc");
-    expect("error" in result && result.error).toMatch(/403/);
+    expect(await loadAccessToken(snake)).toEqual({ accessToken: "xyz", expiresAt: 111 });
   });
 
-  test("returns error when httpFetch throws (transport-level failure)", async () => {
-    const fetcher = createClaudeAiFetcher({
-      httpFetch: async () => {
-        throw new Error("ECONNREFUSED");
-      },
-      clock: () => 1,
-    });
-    const result = await fetcher("abc");
-    expect("error" in result && result.error).toMatch(/ECONNREFUSED/);
+  test("reports 'not in keychain' on non-zero exit", async () => {
+    const out = await loadAccessToken(missingCreds);
+    expect("error" in out).toBe(true);
+    if ("error" in out) expect(out.error).toContain("Keychain");
   });
 
-  test("on 2xx, parses body into a PlanUsageSnapshot with all 5 metrics", async () => {
-    const body = fixturePlanUsageJson();
-    const fetcher = createClaudeAiFetcher({
-      httpFetch: async () =>
-        new Response(JSON.stringify(body), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      clock: () => 999,
-    });
-    const result = (await fetcher("cookie-value")) as PlanUsageSnapshot;
-    expect("error" in result).toBe(false);
-    expect(result.metrics.length).toBe(5);
-    const keys = [...result.metrics.map((m) => m.key)].sort();
-    const expected: readonly string[] = [
-      "dailyRoutines",
-      "session5h",
-      "weeklyAll",
-      "weeklyDesign",
-      "weeklySonnet",
-    ].sort();
-    expect(keys).toEqual(expected as typeof keys);
-    expect(result.fetchedAt).toBe(999);
+  test("reports parse error on non-JSON", async () => {
+    const reader: CredentialsReader = async () => ({ stdout: "not json", stderr: "", exitCode: 0 });
+    expect(await loadAccessToken(reader)).toEqual({ error: "keychain entry is not JSON" });
   });
 
-  test("sends the cookie in the Cookie header", async () => {
-    let observedHeader = "";
-    const fetcher = createClaudeAiFetcher({
-      httpFetch: async (_url, init) => {
-        const headers = new Headers(init?.headers);
-        observedHeader = headers.get("Cookie") ?? "";
-        return new Response(JSON.stringify(fixturePlanUsageJson()), { status: 200 });
-      },
-      clock: () => 1,
+  test("reports missing accessToken when blob lacks the field", async () => {
+    const reader: CredentialsReader = async () => ({
+      stdout: JSON.stringify({ claudeAiOauth: {} }),
+      stderr: "",
+      exitCode: 0,
     });
-    await fetcher("sessionKey=XYZ");
-    expect(observedHeader).toContain("sessionKey=XYZ");
+    expect(await loadAccessToken(reader)).toEqual({ error: "credentials missing accessToken" });
   });
 });
 
 describe("parsePlanUsageResponse", () => {
-  test("extracts a 5-metric snapshot from a known-shape JSON fixture", () => {
-    const result = parsePlanUsageResponse(fixturePlanUsageJson(), 555);
-    if ("error" in result) throw new Error(`expected snapshot, got error: ${result.error}`);
-    expect(result.metrics.length).toBe(5);
-    const session5h = result.metrics.find((m) => m.key === "session5h");
-    expect(session5h?.percentUsed).toBe(25);
-    expect(session5h?.resetAt).toBe(1_900_000_000_000);
-    expect(result.fetchedAt).toBe(555);
+  test("extracts five_hour, seven_day, extra_usage into three metrics", () => {
+    const snap = parsePlanUsageResponse(goodResponseJson, 2_000_000);
+    expect(snap.fetchedAt).toBe(2_000_000);
+    expect(snap.metrics.map((m) => m.key).sort()).toEqual(["extraUsage", "fiveHour", "sevenDay"]);
+    const five = snap.metrics.find((m) => m.key === "fiveHour");
+    expect(five?.percentUsed).toBe(14);
+    expect(five?.detail).toContain("resets");
   });
 
-  test("returns error for unrecognised / empty JSON", () => {
-    const result = parsePlanUsageResponse({}, 0);
-    expect("error" in result).toBe(true);
-  });
-
-  test("returns error when JSON is not an object", () => {
-    expect("error" in parsePlanUsageResponse(null, 0)).toBe(true);
-    expect("error" in parsePlanUsageResponse("nope", 0)).toBe(true);
-    expect("error" in parsePlanUsageResponse(42, 0)).toBe(true);
-  });
-
-  test("tolerates missing optional fields (defaults to 0%, resetAt=null)", () => {
-    const result = parsePlanUsageResponse({ usage: { session_5h: {} } }, 77);
-    if ("error" in result) throw new Error(`expected snapshot, got error: ${result.error}`);
-    const m = result.metrics.find((x) => x.key === "session5h");
-    expect(m?.percentUsed).toBe(0);
-    expect(m?.resetAt).toBeNull();
-  });
-
-  test("clamps out-of-range percentages to 0–100", () => {
-    const result = parsePlanUsageResponse(
-      {
-        usage: {
-          session_5h: { percent_used: 250 },
-          weekly_all: { percent_used: -10 },
-        },
-      },
-      0,
+  test("handles camelCase variants (fiveHour / sevenDay)", () => {
+    const snap = parsePlanUsageResponse(
+      { fiveHour: { percentage: 7, resetsAt: "2026-04-19T10:00:00Z" } },
+      1,
     );
-    if ("error" in result) throw new Error("unexpected error");
-    const s = result.metrics.find((m) => m.key === "session5h");
-    const w = result.metrics.find((m) => m.key === "weeklyAll");
-    expect(s?.percentUsed).toBe(100);
-    expect(w?.percentUsed).toBe(0);
+    expect(snap.metrics).toHaveLength(1);
+    expect(snap.metrics[0]?.percentUsed).toBe(7);
+  });
+
+  test("drops buckets that lack any percent-like field", () => {
+    const snap = parsePlanUsageResponse({ five_hour: { something: "else" } }, 1);
+    expect(snap.metrics).toHaveLength(0);
+  });
+
+  test("extraUsage detail shows $used/$limit when enabled", () => {
+    const snap = parsePlanUsageResponse(
+      { extra_usage: { is_enabled: true, monthly_limit: 40, used_credits: 10 } },
+      1,
+    );
+    const extra = snap.metrics.find((m) => m.key === "extraUsage");
+    expect(extra?.detail).toContain("$10");
+    expect(extra?.detail).toContain("$40");
+  });
+
+  test("extraUsage disabled shows 'off'", () => {
+    const snap = parsePlanUsageResponse(
+      { extra_usage: { is_enabled: false, monthly_limit: 40, used_credits: 0 } },
+      1,
+    );
+    expect(snap.metrics.find((m) => m.key === "extraUsage")?.detail).toBe("off");
   });
 });
 
-/**
- * Fixture shaped after the placeholder adapter in claudeAiFetcher.ts. When
- * the real claude.ai endpoint is identified (Phase 5.2), update this fixture
- * AND the fetcher in lockstep.
- */
-function fixturePlanUsageJson(): unknown {
-  return {
-    usage: {
-      session_5h: { percent_used: 25, reset_at_ms: 1_900_000_000_000 },
-      weekly_all: { percent_used: 40, reset_at_ms: 2_000_000_000_000 },
-      weekly_sonnet: { percent_used: 15, reset_at_ms: 2_000_000_000_000 },
-      weekly_design: { percent_used: 5, reset_at_ms: 2_000_000_000_000 },
-      daily_routines: { percent_used: 60, reset_at_ms: 1_800_000_000_000 },
-    },
-  };
-}
+describe("makeClaudeAiFetcher integration", () => {
+  test("returns PlanUsageSnapshot on happy path with bearer token + beta header", async () => {
+    let captured: Record<string, string> | undefined;
+    const httpFetch: HttpFetch = async (_url, init) => {
+      captured = init?.headers as Record<string, string>;
+      return new Response(JSON.stringify(goodResponseJson), { status: 200 });
+    };
+    const fetcher = makeClaudeAiFetcher({
+      url: "http://unused",
+      httpFetch,
+      readCredentials: okCreds,
+      clock: () => 55,
+    });
+    const out = await fetcher();
+    expect("metrics" in out).toBe(true);
+    if ("metrics" in out) {
+      expect(out.fetchedAt).toBe(55);
+      expect(out.metrics).toHaveLength(3);
+    }
+    expect(captured?.Authorization).toBe("Bearer tok-abc");
+    expect(captured?.["anthropic-beta"]).toBe("oauth-2025-04-20");
+  });
+
+  test("returns error when keychain is empty", async () => {
+    const fetcher = makeClaudeAiFetcher({
+      url: "http://unused",
+      httpFetch: makeHttp({}),
+      readCredentials: missingCreds,
+    });
+    expect("error" in (await fetcher())).toBe(true);
+  });
+
+  test("returns error on 401", async () => {
+    const fetcher = makeClaudeAiFetcher({
+      url: "http://unused",
+      httpFetch: makeHttp("unauthorized", 401),
+      readCredentials: okCreds,
+    });
+    const out = await fetcher();
+    expect("error" in out).toBe(true);
+    if ("error" in out) expect(out.error).toContain("expired or invalid");
+  });
+
+  test("returns error on 500", async () => {
+    const fetcher = makeClaudeAiFetcher({
+      url: "http://unused",
+      httpFetch: makeHttp("boom", 500),
+      readCredentials: okCreds,
+    });
+    const out = await fetcher();
+    expect("error" in out).toBe(true);
+    if ("error" in out) expect(out.error).toContain("HTTP 500");
+  });
+
+  test("returns error on non-JSON body", async () => {
+    const fetcher = makeClaudeAiFetcher({
+      url: "http://unused",
+      httpFetch: async () => new Response("not json", { status: 200 }),
+      readCredentials: okCreds,
+    });
+    const out = await fetcher();
+    expect("error" in out).toBe(true);
+    if ("error" in out) expect(out.error).toContain("non-JSON");
+  });
+
+  test("network failure becomes a clean error string", async () => {
+    const fetcher = makeClaudeAiFetcher({
+      url: "http://unused",
+      httpFetch: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+      readCredentials: okCreds,
+    });
+    const out = await fetcher();
+    expect("error" in out).toBe(true);
+    if ("error" in out) expect(out.error).toContain("ECONNREFUSED");
+  });
+});

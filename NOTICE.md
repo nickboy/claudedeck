@@ -18,5 +18,21 @@
 
 ---
 
+## AgentDeck — Anthropic OAuth usage endpoint schema
+
+The endpoint URL (`https://api.anthropic.com/api/oauth/usage`), the
+`Authorization: Bearer` + `anthropic-beta: oauth-2025-04-20` header
+pair, the response-field resilience strategy (tolerate `utilization`
+/ `percentage` / `percent` / `usage` variants; `resets_at` /
+`resetsAt` / `reset_at`), and the Keychain service name
+(`Claude Code-credentials`) were all identified from AgentDeck's
+`bridge/src/usage-api.ts`. Our `daemon/src/claudeAiFetcher.ts` is a
+fresh implementation in ClaudeDeck's style; no code was copied
+verbatim, only the observable protocol behaviour was adopted.
+
+License: MIT, © 2025 SerendipityBound.
+
+---
+
 *Everything else in this repository is original work under the top-level
 MIT `LICENSE` file.*
