@@ -42,9 +42,13 @@ Commands:
                         hooks installed, LaunchAgent loaded, Claude
                         CLI on PATH, config valid. Exits non-zero
                         if any check fails.
-  test-roundtrip        End-to-end smoke: spin up a daemon, POST a
-                        synthetic hook, assert the WS broadcast
-                        arrives. No Claude Code required.
+  test-roundtrip [--port N]
+                        End-to-end smoke: POST a synthetic hook,
+                        assert the WS broadcast arrives. Without
+                        --port, spins up an ephemeral in-process
+                        daemon (useful for CI). With --port, targets
+                        the running daemon on that port so external
+                        WS subscribers can observe the event too.
   claude [args...]      Exec the real \`claude\` CLI with args passed
                         through.
   status [--port N]     GET http://127.0.0.1:<port>/health and print
@@ -87,7 +91,7 @@ export async function runCli(
     case "doctor":
       return runDoctorCommand(opts, io);
     case "test-roundtrip":
-      return runRoundtrip({}, io);
+      return runRoundtripCommand(rest, io);
     case "status":
       return runStatus(rest, opts, io);
     case "claude":
@@ -133,6 +137,16 @@ async function runInstallCommand(
     },
     io,
   );
+}
+
+async function runRoundtripCommand(args: readonly string[], io: CliIO): Promise<number> {
+  const portIdx = args.indexOf("--port");
+  const targetPort = portIdx >= 0 ? Number.parseInt(args[portIdx + 1] ?? "", 10) : undefined;
+  if (portIdx >= 0 && (!targetPort || Number.isNaN(targetPort))) {
+    io.stderr("claudedeck: --port requires a numeric argument\n");
+    return 1;
+  }
+  return runRoundtrip({ targetPort }, io);
 }
 
 async function runDoctorCommand(opts: CliOptions, io: CliIO): Promise<number> {

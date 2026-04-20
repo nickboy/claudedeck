@@ -32,4 +32,20 @@ describe("runRoundtrip", () => {
     expect(code).toBe(1);
     expect(io.err).toContain("roundtrip: FAIL");
   });
+
+  test("targetPort routes the synthetic hook through an external daemon", async () => {
+    // Stand up a 'real' daemon manually so we can prove the roundtrip uses it
+    // (rather than spinning up a second in-process one).
+    const { bootstrap } = await import("../../daemon/src/bootstrap");
+    const external = await bootstrap({ configPath: "/no/such/path", port: 0 });
+    try {
+      const io = captureOutput();
+      const code = await runRoundtrip({ targetPort: external.port, timeoutMs: 5000 }, io);
+      expect(code).toBe(0);
+      // The externally-running daemon should have observed the session.
+      expect(external.store.list().length).toBeGreaterThan(0);
+    } finally {
+      await external.shutdown();
+    }
+  });
 });
