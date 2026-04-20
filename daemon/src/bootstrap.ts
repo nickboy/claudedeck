@@ -1,4 +1,4 @@
-import { type PlanFetcher, createClaudeAiFetcher } from "./claudeAiFetcher";
+import { type PlanFetcher, makeClaudeAiFetcher } from "./claudeAiFetcher";
 import { loadConfig } from "./config";
 import { PlanUsagePoller } from "./planUsagePoller";
 import { type DaemonServer, startServer } from "./server";
@@ -19,7 +19,7 @@ export interface BootstrapOptions {
    */
   plan?: {
     enable?: boolean;
-    /** Inject a test fetcher. Defaults to `createClaudeAiFetcher()`. */
+    /** Inject a test fetcher. Defaults to `makeClaudeAiFetcher()`. */
     fetcher?: PlanFetcher;
     /** Override the cookie path (defaults to `config.plan.cookiePath`). */
     cookiePath?: string;
@@ -50,7 +50,7 @@ export async function bootstrap(opts: BootstrapOptions): Promise<RunningDaemon> 
   let planPoller: PlanUsagePoller | undefined;
   if (planEnabled) {
     planPoller = new PlanUsagePoller({
-      fetcher: opts.plan?.fetcher ?? createClaudeAiFetcher(),
+      fetcher: opts.plan?.fetcher ?? makeClaudeAiFetcher(),
       intervalMs: opts.plan?.intervalMs ?? config.plan.pollIntervalMs,
       cookiePath: opts.plan?.cookiePath ?? config.plan.cookiePath,
     });

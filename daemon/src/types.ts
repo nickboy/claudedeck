@@ -32,12 +32,7 @@ export interface PendingPermissionSnapshot {
   hookEventName: string;
 }
 
-export type PlanMetricKey =
-  | "session5h"
-  | "weeklyAll"
-  | "weeklySonnet"
-  | "weeklyDesign"
-  | "dailyRoutines";
+export type PlanMetricKey = "fiveHour" | "sevenDay" | "extraUsage";
 
 export interface PlanMetric {
   key: PlanMetricKey;

@@ -32,7 +32,7 @@ const slotManager = new SessionSlotManager({ now: () => Date.now() });
 let focusedSessionId: string | undefined;
 let pendingTarget: PendingPermissionTarget | undefined;
 let planMetrics: PlanMetric[] = [];
-let planMode: PlanMetricKey = "session5h";
+let planMode: PlanMetricKey = "fiveHour";
 let planError: string | undefined;
 let menuView: MenuView = "default";
 

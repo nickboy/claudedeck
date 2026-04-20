@@ -112,11 +112,11 @@ http_port = 9127
         intervalMs: 25,
         fetcher: async () => ({
           metrics: [
-            { key: "session5h", label: "5h session", percentUsed: 10, resetAt: null },
-            { key: "weeklyAll", label: "Weekly all", percentUsed: 20, resetAt: null },
-            { key: "weeklySonnet", label: "Weekly Sonnet", percentUsed: 30, resetAt: null },
-            { key: "weeklyDesign", label: "Weekly Design", percentUsed: 40, resetAt: null },
-            { key: "dailyRoutines", label: "Daily routines", percentUsed: 50, resetAt: null },
+            { key: "fiveHour", label: "5h session", percentUsed: 10, resetAt: null },
+            { key: "sevenDay", label: "Weekly all", percentUsed: 20, resetAt: null },
+            { key: "extraUsage", label: "Weekly Sonnet", percentUsed: 30, resetAt: null },
+            { key: "extraUsage", label: "Weekly Design", percentUsed: 40, resetAt: null },
+            { key: "extraUsage", label: "Daily routines", percentUsed: 50, resetAt: null },
           ],
           fetchedAt: 111,
         }),
