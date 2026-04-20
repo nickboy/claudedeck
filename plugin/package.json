@@ -3,5 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "src/plugin.ts"
+  "main": "src/plugin.ts",
+  "dependencies": {
+    "@elgato/streamdeck": "^2.1.0"
+  }
 }

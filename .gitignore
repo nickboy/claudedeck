@@ -8,6 +8,9 @@ bun.lockb.bak
 *.bun-build
 .*.bun-build
 
+# Stream Deck plugin built bundle (regenerate via `make plugin`)
+plugin/*.sdPlugin/bin/plugin.js
+
 # Claude Code session metadata (local-only)
 .claude/
 
