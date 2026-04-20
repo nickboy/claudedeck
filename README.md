@@ -42,8 +42,14 @@ claudedeck test-roundtrip   # POSTs a synthetic hook, asserts WS round-trip
 claudedeck status           # GET /health on the live daemon
 ```
 
-Once at least one Claude Code session has exchanged a message after
-install, `claudedeck status` will show `sessions >= 1`.
+Once at least one **newly-opened** Claude Code session has exchanged
+a message, `claudedeck status` will show `sessions >= 1`.
+
+> **Known limitation:** Claude Code reads `settings.local.json` once at
+> session start. Sessions that were already running before you ran
+> `install.sh` will not route their hooks through the daemon — open a
+> fresh `claude` session in Ghostty to see tracking work. Details in
+> [`docs/deferred.md`](docs/deferred.md) §5.
 
 ## Dev workflow
 

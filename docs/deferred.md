@@ -147,7 +147,38 @@ designed so a SQLite-backed implementation is a drop-in swap (same
 
 ---
 
-## 5. macOS Keychain-backed cookie storage
+## 5. Hook config hot-reload for running Claude sessions
+
+**What:** Claude Code reads `~/.claude/settings.local.json` once at
+session start. Hook entries added after a session is running **do not
+take effect in that session** until Claude is restarted.
+
+**Status:** Known limitation of Claude Code (not our bug); observed
+while bringing up Phase 1.5 on 2026-04-19.
+
+**Why it bites us:** Right after `./install.sh`, any Claude session
+that was already open will keep sending hooks through its
+pre-install config (i.e. no hooks), and `claudedeck status` stays at
+`sessions: 0` for those sessions. Freshly-opened Claude sessions
+register correctly.
+
+**Reconsider when:**
+
+- Claude Code ships a hot-reload for settings (tracked upstream — no
+  ETA).
+- We want to proactively tell the user "you have stale sessions, please
+  restart them". Could be a \`claudedeck doctor\` check that diffs
+  active WS clients vs. known-but-unregistered \`claude\` PIDs
+  (requires PID-of-running-claude discovery; non-trivial).
+
+**Workaround for testers:** document this in README (done) and have
+\`claudedeck doctor\` note "waiting for first hook" when daemon is up
+but hooks have never been received.
+
+**Effort to add detection:** ~1 h for the doctor check. Full upstream
+hot-reload is out of our hands.
+
+## 6. macOS Keychain-backed cookie storage
 
 **What:** Store the `claude.ai` session cookie (used by the plan-usage
 poller, Phase 5) in the macOS Keychain instead of a chmod 600 plain
