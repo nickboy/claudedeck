@@ -4,8 +4,8 @@ Stream Deck MK.2 plugin + Bun background daemon for monitoring Claude
 Code sessions, relaying permission prompts to physical keys, and showing
 Claude Max plan usage. macOS + Ghostty only.
 
-**Status:** Phase 1 daemon shipped; Phase 2 (Stream Deck plugin scaffold)
-next.
+**Status:** **v0.1.0** — all 7 phases shipped. Full daemon + Stream
+Deck MK.2 plugin. See [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
 
 ## Requirements
 
