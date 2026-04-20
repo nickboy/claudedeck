@@ -47,7 +47,12 @@ export interface UninstallOptions {
 
 export function buildClaudedeckHookEntry(event: HookEvent, port: number): ClaudeHookCommand {
   const url = `http://127.0.0.1:${port}/hooks/${event}`;
-  const command = `curl -sf -X POST ${url} -H 'Content-Type: application/json' -d @- >/dev/null 2>&1 || true ${CLAUDEDECK_HOOK_TAG}`;
+  // stdout MUST flow through: for PreToolUse the daemon returns a
+  // hookSpecificOutput JSON body that Claude Code reads and acts on.
+  // Non-PreToolUse events return {received:true} which has no
+  // hookSpecificOutput and is therefore ignored by Claude — safe to
+  // emit for every event.
+  const command = `curl -sf -X POST ${url} -H 'Content-Type: application/json' -d @- 2>/dev/null || true ${CLAUDEDECK_HOOK_TAG}`;
   return { type: "command", command };
 }
 

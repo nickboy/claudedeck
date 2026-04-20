@@ -9,6 +9,12 @@ export interface ServerOptions {
   port: number;
   store: StateStore;
   version?: string;
+  /**
+   * How long a PreToolUse hook will wait for a `permission:respond`
+   * command over WebSocket before auto-replying with `ask`. Shorten in
+   * tests; default 30s in production. See docs/plans Phase 4.
+   */
+  permissionTimeoutMs?: number;
 }
 
 export interface DaemonServer {
@@ -62,6 +68,11 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         } catch {
           return Response.json({ error: "invalid JSON" }, { status: 400 });
         }
+
+        if (event === "PreToolUse") {
+          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 30_000);
+        }
+
         try {
           dispatchHook(event, payload, store);
         } catch {
@@ -123,11 +134,49 @@ function handleCommand(cmd: WsCommand, store: StateStore): void {
       const session = store.get(cmd.sessionId);
       if (!session?.pendingPermission) return;
       session.pendingPermission.respond(cmd.decision, cmd.reason);
-      // Phase 4 will wire this into the live hook response. For now the
-      // callback is a no-op (see docs/deferred.md §3), but we clear state
-      // so the UI reflects resolution.
+      // Callback writes the hookSpecificOutput body through the HTTP
+      // response (see handlePreToolUse below). Clear pending state so
+      // the UI reflects resolution.
       store.update(cmd.sessionId, { pendingPermission: null });
       return;
     }
   }
+}
+
+async function handlePreToolUse(
+  payload: Record<string, unknown>,
+  store: StateStore,
+  timeoutMs: number,
+): Promise<Response> {
+  return new Promise<Response>((resolve) => {
+    let resolved = false;
+    const finalise = (body: Record<string, unknown>): void => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
+      resolve(Response.json(body));
+    };
+
+    const timer = setTimeout(() => {
+      finalise({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "ask",
+          permissionDecisionReason: `daemon timeout (no responder in ${timeoutMs}ms)`,
+        },
+      });
+    }, timeoutMs);
+
+    try {
+      dispatchHook("PreToolUse", payload, store, finalise);
+    } catch {
+      finalise({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "ask",
+          permissionDecisionReason: "daemon error during dispatch",
+        },
+      });
+    }
+  });
 }

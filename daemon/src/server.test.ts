@@ -8,7 +8,9 @@ let base: string;
 
 beforeEach(async () => {
   store = new StateStore({ now: () => Date.now() });
-  server = await startServer({ host: "127.0.0.1", port: 0, store });
+  // Short permission timeout keeps PreToolUse tests snappy; production
+  // flow uses the 30s default.
+  server = await startServer({ host: "127.0.0.1", port: 0, store, permissionTimeoutMs: 100 });
   base = `http://127.0.0.1:${server.port}`;
 });
 
@@ -121,6 +123,59 @@ describe("daemon HTTP server — /ws", () => {
     const types = messages.map((m) => (JSON.parse(m) as { type: string }).type);
     expect(types).toContain("permission:pending");
     ws.close();
+  });
+
+  test("PreToolUse HTTP response resolves with hookSpecificOutput once WS responds", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.addEventListener("message", (e) => {
+      const parsed = JSON.parse(String(e.data)) as { type?: string };
+      if (parsed.type === "permission:pending") {
+        ws.send(
+          JSON.stringify({
+            type: "permission:respond",
+            sessionId: "s1",
+            decision: "allow",
+            reason: "unit test",
+          }),
+        );
+      }
+    });
+    const res = await postHook("PreToolUse", {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { hookSpecificOutput?: Record<string, unknown> };
+    expect(body.hookSpecificOutput).toMatchObject({
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      permissionDecisionReason: "unit test",
+    });
+    ws.close();
+  });
+
+  test("PreToolUse with no responder falls back to 'ask' after timeout", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
+    const res = await postHook("PreToolUse", {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: {},
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { hookSpecificOutput?: Record<string, unknown> };
+    expect(body.hookSpecificOutput).toMatchObject({
+      hookEventName: "PreToolUse",
+      permissionDecision: "ask",
+    });
+    const reason = (body.hookSpecificOutput as { permissionDecisionReason?: string })
+      ?.permissionDecisionReason;
+    expect(reason).toContain("daemon timeout");
   });
 
   test("WebSocket focus command updates store", async () => {

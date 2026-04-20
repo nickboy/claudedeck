@@ -113,4 +113,34 @@ describe("dispatchHook", () => {
     expect(() => dispatchHook("SessionStart", { cwd: "/a" }, store)).not.toThrow();
     expect(store.list()).toHaveLength(0);
   });
+
+  test("PreToolUse with a respond callback wires it into pendingPermission.respond", () => {
+    const store = makeStore();
+    const bodies: Array<Record<string, unknown>> = [];
+    const respond = (body: Record<string, unknown>) => bodies.push(body);
+    dispatchHook(
+      "PreToolUse",
+      { session_id: "s1", cwd: "/a", tool_name: "Bash", tool_input: { command: "ls" } },
+      store,
+      respond,
+    );
+    store.get("s1")?.pendingPermission?.respond("allow", "smoke");
+    expect(bodies).toHaveLength(1);
+    const body = bodies[0] as { hookSpecificOutput?: Record<string, unknown> };
+    expect(body.hookSpecificOutput).toMatchObject({
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      permissionDecisionReason: "smoke",
+    });
+  });
+
+  test("PreToolUse without respond uses a no-op stub (fire-and-forget legacy path)", () => {
+    const store = makeStore();
+    dispatchHook(
+      "PreToolUse",
+      { session_id: "s1", cwd: "/a", tool_name: "Bash", tool_input: {} },
+      store,
+    );
+    expect(() => store.get("s1")?.pendingPermission?.respond("allow")).not.toThrow();
+  });
 });

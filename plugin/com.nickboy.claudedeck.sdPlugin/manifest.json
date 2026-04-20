@@ -35,6 +35,48 @@
           "FontSize": "14"
         }
       ]
+    },
+    {
+      "Name": "Permission — Yes",
+      "UUID": "com.nickboy.claudedeck.permission.yes",
+      "Icon": "icon",
+      "Tooltip": "Allow the pending PreToolUse request.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "icon",
+          "TitleAlignment": "middle",
+          "FontSize": "14"
+        }
+      ]
+    },
+    {
+      "Name": "Permission — No",
+      "UUID": "com.nickboy.claudedeck.permission.no",
+      "Icon": "icon",
+      "Tooltip": "Deny the pending PreToolUse request.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "icon",
+          "TitleAlignment": "middle",
+          "FontSize": "14"
+        }
+      ]
+    },
+    {
+      "Name": "Permission — Always",
+      "UUID": "com.nickboy.claudedeck.permission.always",
+      "Icon": "icon",
+      "Tooltip": "Allow pending request and similar future requests.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "icon",
+          "TitleAlignment": "middle",
+          "FontSize": "14"
+        }
+      ]
     }
   ],
   "Category": "Developer Tools",

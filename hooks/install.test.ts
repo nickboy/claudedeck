@@ -51,6 +51,17 @@ describe("installHooks — fresh install", () => {
     expect(entry.command).toContain("-d @-");
   });
 
+  test("hook command preserves stdout so PreToolUse responses reach Claude", () => {
+    const entry = buildClaudedeckHookEntry("PreToolUse", 9127);
+    // curl body must NOT be redirected — Claude reads stdout.
+    // `2>/dev/null` (stderr) is fine; `>/dev/null` (stdout) is not.
+    expect(entry.command).not.toContain(" >/dev/null");
+    expect(entry.command).not.toContain(">/dev/null 2>&1");
+    expect(entry.command).toContain("2>/dev/null");
+    // Still safe on daemon-down: `|| true` keeps the hook exit code 0.
+    expect(entry.command).toContain("|| true");
+  });
+
   test("each injected hook is tagged so we can recognise our entries later", () => {
     installHooks({ settingsPath, port: 9127 });
     const settings = readSettings();
