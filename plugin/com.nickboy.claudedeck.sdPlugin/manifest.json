@@ -37,6 +37,20 @@
       ]
     },
     {
+      "Name": "Session Slot",
+      "UUID": "com.nickboy.claudedeck.sessionSlot",
+      "Icon": "icon",
+      "Tooltip": "Displays one Claude Code session.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "icon",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    },
+    {
       "Name": "Permission — Yes",
       "UUID": "com.nickboy.claudedeck.permission.yes",
       "Icon": "icon",
@@ -69,6 +83,34 @@
       "UUID": "com.nickboy.claudedeck.permission.always",
       "Icon": "icon",
       "Tooltip": "Allow pending request and similar future requests.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "icon",
+          "TitleAlignment": "middle",
+          "FontSize": "14"
+        }
+      ]
+    },
+    {
+      "Name": "Plan Usage",
+      "UUID": "com.nickboy.claudedeck.planUsage",
+      "Icon": "icon",
+      "Tooltip": "Claude Max plan usage — click to cycle metrics.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "icon",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    },
+    {
+      "Name": "Menu",
+      "UUID": "com.nickboy.claudedeck.menu",
+      "Icon": "icon",
+      "Tooltip": "ClaudeDeck menu / diagnostic — click to toggle view.",
       "SupportedInMultiActions": false,
       "States": [
         {
