@@ -84,7 +84,7 @@ class PermissionAlwaysAction extends PermissionAction {
 
 // ─── Plan usage (key 14) ─────────────────────────────────────────────
 
-@action({ UUID: "com.nickboy.claudedeck.planUsage" })
+@action({ UUID: "com.nickboy.claudedeck.plan-usage" })
 class PlanUsageAction extends SingletonAction {
   override async onWillAppear(ev: WillAppearEvent): Promise<void> {
     const { title } = renderPlanUsage(planMetrics, planMode, planError);

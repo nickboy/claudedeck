@@ -120,10 +120,10 @@ export function slotFromCoordinates(
 
 /**
  * Stream Deck action class for a single Claude session slot. UUID
- * `com.nickboy.claudedeck.sessionSlot`. Thin adapter — render logic is
+ * `com.nickboy.claudedeck.session-slot`. Thin adapter — render logic is
  * in `renderSessionSlot`, state in `SessionSlotManager`.
  */
-@action({ UUID: "com.nickboy.claudedeck.sessionSlot" })
+@action({ UUID: "com.nickboy.claudedeck.session-slot" })
 export class SessionSlotAction extends SingletonAction {
   constructor(private readonly deps: SessionSlotActionDeps) {
     super();
