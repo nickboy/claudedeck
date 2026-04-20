@@ -40,3 +40,19 @@ plugin-link: plugin
 
 plugin-restart: plugin
 	"$${HOME}/.bun/bin/streamdeck" restart com.nickboy.claudedeck
+
+# Release — produce dist/*.streamDeckPlugin + codesigned daemon/cli binaries.
+# Re-reads versions from plugin/package.json so bumping one place is enough.
+release: plugin
+	mkdir -p dist
+	BUN_NO_CODESIGN_MACHO_BINARY=1 bun build --compile --target=bun-darwin-arm64 \
+		daemon/src/index.ts --outfile dist/claudedeck-daemon
+	codesign --sign - --force dist/claudedeck-daemon
+	BUN_NO_CODESIGN_MACHO_BINARY=1 bun build --compile --target=bun-darwin-arm64 \
+		cli/src/claudedeck.ts --outfile dist/claudedeck
+	codesign --sign - --force dist/claudedeck
+	rm -f dist/com.nickboy.claudedeck.streamDeckPlugin
+	"$${HOME}/.bun/bin/streamdeck" pack -f -o dist plugin/com.nickboy.claudedeck.sdPlugin
+	@echo
+	@echo "Release artefacts ready in ./dist/:"
+	@ls -la dist/
