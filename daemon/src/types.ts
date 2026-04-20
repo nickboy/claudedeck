@@ -32,6 +32,29 @@ export interface PendingPermissionSnapshot {
   hookEventName: string;
 }
 
+export type PlanMetricKey =
+  | "session5h"
+  | "weeklyAll"
+  | "weeklySonnet"
+  | "weeklyDesign"
+  | "dailyRoutines";
+
+export interface PlanMetric {
+  key: PlanMetricKey;
+  /** Human label, e.g. "5h session". */
+  label: string;
+  /** 0–100. */
+  percentUsed: number;
+  /** Unix ms when the allowance resets, or null if not applicable. */
+  resetAt: number | null;
+  detail?: string;
+}
+
+export interface PlanUsageSnapshot {
+  metrics: PlanMetric[];
+  fetchedAt: number;
+}
+
 export type WsEvent =
   | { type: "session:update"; session: SessionSnapshot }
   | { type: "session:remove"; sessionId: string }
@@ -46,7 +69,9 @@ export type WsEvent =
       sessionId: string;
       decision: PermissionDecision;
     }
-  | { type: "daemon:ready"; version: string };
+  | { type: "daemon:ready"; version: string }
+  | { type: "plan:update"; snapshot: PlanUsageSnapshot }
+  | { type: "plan:error"; reason: string };
 
 export type WsCommand =
   | { type: "session:focus"; sessionId: string }

@@ -95,4 +95,41 @@ http_port = 9200
     expect(config.daemon.httpHost).toBe("127.0.0.1");
     expect(config.daemon.httpPort).toBe(9200);
   });
+
+  test("plan defaults match DEFAULT_CONFIG when no plan section present", () => {
+    const path = writeConfig("[daemon]\nhttp_port = 9127\n");
+    const config = loadConfig(path);
+    expect(config.plan.enabled).toBe(true);
+    expect(config.plan.pollIntervalMs).toBe(60_000);
+    expect(config.plan.cookiePath).toBe(DEFAULT_CONFIG.plan.cookiePath);
+  });
+
+  test("accepts plan.enabled / plan.poll_interval_ms / plan.cookie_path", () => {
+    const path = writeConfig(`
+[plan]
+enabled = false
+poll_interval_ms = 15000
+cookie_path = "~/.custom/cookie"
+`);
+    const config = loadConfig(path);
+    expect(config.plan.enabled).toBe(false);
+    expect(config.plan.pollIntervalMs).toBe(15000);
+    const home = process.env.HOME ?? "";
+    expect(config.plan.cookiePath).toBe(`${home}/.custom/cookie`);
+  });
+
+  test("rejects non-boolean plan.enabled", () => {
+    const path = writeConfig('[plan]\nenabled = "yes"\n');
+    expect(() => loadConfig(path)).toThrow(/plan\.enabled/);
+  });
+
+  test("rejects non-positive plan.poll_interval_ms", () => {
+    const path = writeConfig("[plan]\npoll_interval_ms = 0\n");
+    expect(() => loadConfig(path)).toThrow(/poll_interval_ms/);
+  });
+
+  test("rejects non-string plan.cookie_path", () => {
+    const path = writeConfig("[plan]\ncookie_path = 42\n");
+    expect(() => loadConfig(path)).toThrow(/cookie_path/);
+  });
 });
