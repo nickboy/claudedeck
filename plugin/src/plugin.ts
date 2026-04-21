@@ -69,11 +69,29 @@ const slotManager = new SessionSlotManager({ now: () => Date.now() });
 // Module-level shared state written by bridge events, read by action
 // render cycles. Keeping it flat keeps each action class tiny.
 let focusedSessionId: string | undefined;
-let pendingTarget: PendingPermissionTarget | undefined;
+// Every session that currently has a pending PreToolUse permission,
+// keyed by sessionId. Populated on `permission:pending`, cleared on
+// `permission:resolved` / `session:update` with hasPendingPermission
+// false / `session:remove`. Lets two concurrent Claude sessions each
+// queue their own permission; user focuses one via a slot press to
+// decide which YES/NO applies.
+const pendingBySession = new Map<string, { toolName: string }>();
 let planMetrics: PlanMetric[] = [];
 let planMode: PlanMetricKey = "fiveHour";
 let planError: string | undefined;
 let menuView: MenuView = "default";
+
+/**
+ * What the Row 2 permission keys should currently reflect: the
+ * focused session's pending permission, if any. Returning undefined
+ * puts the keys in their idle label-only state (YES / NO / ALL).
+ */
+function currentPending(): PendingPermissionTarget | undefined {
+  if (!focusedSessionId) return undefined;
+  const info = pendingBySession.get(focusedSessionId);
+  if (!info) return undefined;
+  return { sessionId: focusedSessionId, toolName: info.toolName };
+}
 
 // ─── Placeholder ─────────────────────────────────────────────────────
 
@@ -91,18 +109,19 @@ abstract class PermissionAction extends SingletonAction {
   abstract readonly kind: PermissionKind;
 
   override async onWillAppear(ev: WillAppearEvent): Promise<void> {
-    const { title } = renderPermissionKey(this.kind, pendingTarget);
+    const { title } = renderPermissionKey(this.kind, currentPending());
     await ev.action.setTitle(title);
   }
 
   override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+    const target = currentPending();
     plog(
-      `keyDown permission.${this.kind} pending=${pendingTarget?.sessionId.slice(0, 8) ?? "none"}`,
+      `keyDown permission.${this.kind} focused=${focusedSessionId?.slice(0, 8) ?? "none"} target=${target?.sessionId.slice(0, 8) ?? "none"} totalPending=${pendingBySession.size}`,
     );
-    if (!pendingTarget) return;
+    if (!target) return;
     bridge.send({
       type: "permission:respond",
-      sessionId: pendingTarget.sessionId,
+      sessionId: target.sessionId,
       decision: PERMISSION_DECISION[this.kind],
     });
     await ev.action.showOk();
@@ -182,8 +201,9 @@ const planUsageAction = new PlanUsageAction();
 const menuAction = new MenuAction();
 
 async function repaintPermissions(): Promise<void> {
+  const target = currentPending();
   for (const inst of permissionActions) {
-    const { title } = renderPermissionKey(inst.kind, pendingTarget);
+    const { title } = renderPermissionKey(inst.kind, target);
     for (const visible of inst.actions) await visible.setTitle(title);
   }
 }
@@ -244,6 +264,14 @@ bridge.on("event", async (event: WsEvent) => {
     case "session:update": {
       const session = (event as { session: SessionSnapshot }).session;
       slotManager.upsert(session);
+      // Snapshot's hasPendingPermission is authoritative: if the
+      // daemon has cleared a permission (via WS respond, PostToolUse,
+      // or timeout cleanup), the plugin's per-session queue must drop
+      // it so the keys re-render idle.
+      if (!session.hasPendingPermission && pendingBySession.has(session.sessionId)) {
+        pendingBySession.delete(session.sessionId);
+        await repaintPermissions();
+      }
       await repaintSlots();
       await repaintMenu();
       return;
@@ -251,18 +279,22 @@ bridge.on("event", async (event: WsEvent) => {
     case "session:remove": {
       const sessionId = (event as { sessionId: string }).sessionId;
       slotManager.remove(sessionId);
-      if (sessionId === pendingTarget?.sessionId) {
-        pendingTarget = undefined;
+      if (pendingBySession.delete(sessionId)) {
         await repaintPermissions();
       }
-      if (sessionId === focusedSessionId) focusedSessionId = undefined;
+      if (sessionId === focusedSessionId) {
+        focusedSessionId = undefined;
+        await repaintPermissions();
+      }
       await repaintSlots();
       await repaintMenu();
       return;
     }
     case "session:focus": {
       focusedSessionId = (event as { sessionId: string }).sessionId;
+      // Focus change flips which pending (if any) Row 2 reflects.
       await repaintSlots();
+      await repaintPermissions();
       return;
     }
     case "permission:pending": {
@@ -271,17 +303,24 @@ bridge.on("event", async (event: WsEvent) => {
         permission: { toolName: string };
       };
       if (perm.sessionId && perm.permission?.toolName) {
-        pendingTarget = {
-          sessionId: perm.sessionId,
-          toolName: perm.permission.toolName,
-        };
+        pendingBySession.set(perm.sessionId, { toolName: perm.permission.toolName });
+        // Single-pending common path: if nothing else is focused,
+        // auto-focus the session that just asked for permission so
+        // the user's next key press goes to the right place.
+        // Multi-pending path: later pending events don't override an
+        // existing focus — user must explicitly press the other
+        // session's slot to switch which Row 2 key resolves.
+        if (!focusedSessionId) focusedSessionId = perm.sessionId;
         await repaintPermissions();
+        await repaintSlots();
       }
       return;
     }
     case "permission:resolved": {
-      pendingTarget = undefined;
-      await repaintPermissions();
+      const sid = (event as { sessionId: string }).sessionId;
+      if (pendingBySession.delete(sid)) {
+        await repaintPermissions();
+      }
       return;
     }
     case "plan:update": {
