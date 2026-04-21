@@ -9,12 +9,6 @@ export interface ServerOptions {
   port: number;
   store: StateStore;
   version?: string;
-  /**
-   * How long a PreToolUse hook will wait for a `permission:respond`
-   * command over WebSocket before auto-replying with `ask`. Shorten in
-   * tests; default 30s in production. See docs/plans Phase 4.
-   */
-  permissionTimeoutMs?: number;
 }
 
 export interface DaemonServer {
@@ -78,15 +72,17 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         const sid = typeof payload.session_id === "string" ? payload.session_id : "?";
         console.log(`hook ${event} session=${sid.slice(0, 8)} subs=${sockets.size}`);
 
-        if (event === "PreToolUse") {
-          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 30_000);
-        }
-
+        // Fire-and-forget for EVERY hook event, including PreToolUse.
+        // Matches puritysb/AgentDeck's proven design. Daemon observes
+        // and broadcasts, but never holds Claude waiting. Any permission
+        // response via Stream Deck is best-effort: if plugin responds
+        // fast enough the decision arrives via WS, otherwise Claude
+        // falls through to its own allow-list rules. Blocking hooks
+        // were the cause of spurious terminal permission prompts.
         try {
           dispatchHook(event, payload, store);
         } catch {
-          // Swallow so a bad payload never crashes the daemon. The logger
-          // module will capture these once it lands.
+          // Swallow so a bad payload never crashes the daemon.
         }
         return Response.json({ received: true });
       }
@@ -149,50 +145,13 @@ function handleCommand(cmd: WsCommand, store: StateStore): void {
         `ws-cmd permission:respond sid=${cmd.sessionId.slice(0, 8)} decision=${cmd.decision} hasPending=${hasPending}`,
       );
       if (!session?.pendingPermission) return;
+      // Best-effort: plugin presses register as observed decisions but
+      // don't flow back to Claude via the (already-closed) hook
+      // response. Claude resolves permission via its own allow-list
+      // rules. See docs/deferred.md §3 for the rationale.
       session.pendingPermission.respond(cmd.decision, cmd.reason);
-      // Callback writes the hookSpecificOutput body through the HTTP
-      // response (see handlePreToolUse below). Clear pending state so
-      // the UI reflects resolution.
       store.update(cmd.sessionId, { pendingPermission: null });
       return;
     }
   }
-}
-
-async function handlePreToolUse(
-  payload: Record<string, unknown>,
-  store: StateStore,
-  timeoutMs: number,
-): Promise<Response> {
-  return new Promise<Response>((resolve) => {
-    let resolved = false;
-    const finalise = (body: Record<string, unknown>): void => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timer);
-      resolve(Response.json(body));
-    };
-
-    const timer = setTimeout(() => {
-      finalise({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "ask",
-          permissionDecisionReason: `daemon timeout (no responder in ${timeoutMs}ms)`,
-        },
-      });
-    }, timeoutMs);
-
-    try {
-      dispatchHook("PreToolUse", payload, store, finalise);
-    } catch {
-      finalise({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "ask",
-          permissionDecisionReason: "daemon error during dispatch",
-        },
-      });
-    }
-  });
 }
