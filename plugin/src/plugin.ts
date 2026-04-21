@@ -1,3 +1,17 @@
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Ensure cwd points at the .sdPlugin directory (this file's parent)
+// so @elgato/streamdeck can read manifest.json via its default
+// relative path resolution. Stream Deck.app typically sets cwd to the
+// plugin root, but this guards against future behaviour changes.
+try {
+  process.chdir(dirname(dirname(fileURLToPath(import.meta.url))));
+} catch {
+  // cwd change is advisory; `import.meta.url` may not resolve in some
+  // bundled runtimes. Let the SDK fall through to its own lookup.
+}
+
 import streamDeck, {
   type KeyDownEvent,
   SingletonAction,
@@ -24,7 +38,16 @@ import { SessionSlotAction, renderSessionSlot, slotFromCoordinates } from "./act
 import { BridgeClient, type BridgeState } from "./bridgeClient";
 import { SessionSlotManager } from "./sessionSlots";
 
-const bridge = new BridgeClient();
+// Node 20 (Stream Deck's bundled runtime) lacks a global WebSocket.
+// Explicitly inject the `ws` package so the bridge client has
+// something to instantiate. In Bun / Node 22+ the global is present
+// and BridgeClient would fall back to it automatically.
+const wsModule = (await import("ws")) as unknown as {
+  WebSocket: new (url: string) => unknown;
+  default?: new (url: string) => unknown;
+};
+const WSImpl = (wsModule.WebSocket ?? wsModule.default) as unknown as typeof WebSocket;
+const bridge = new BridgeClient({ WebSocketImpl: WSImpl });
 const slotManager = new SessionSlotManager({ now: () => Date.now() });
 
 // Module-level shared state written by bridge events, read by action

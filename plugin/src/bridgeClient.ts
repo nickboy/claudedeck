@@ -63,7 +63,8 @@ export class BridgeClient extends EventEmitter {
     this.url = opts.url ?? "ws://127.0.0.1:9127/ws";
     this.initialBackoffMs = opts.initialBackoffMs ?? 500;
     this.maxBackoffMs = opts.maxBackoffMs ?? 30_000;
-    this.WebSocketImpl = (opts.WebSocketImpl ?? (WebSocket as unknown)) as SocketCtor;
+    this.WebSocketImpl = (opts.WebSocketImpl ??
+      ((globalThis as { WebSocket?: unknown }).WebSocket as unknown)) as SocketCtor;
     this.setTimeoutFn = opts.setTimeoutImpl ?? setTimeout;
     this.clearTimeoutFn = opts.clearTimeoutImpl ?? clearTimeout;
     this.backoffMs = this.initialBackoffMs;
