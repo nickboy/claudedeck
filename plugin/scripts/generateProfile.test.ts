@@ -76,17 +76,17 @@ describe("buildProfileManifests", () => {
     }
   });
 
-  test("action entries match on-disk shape (Resources null, LinkedTitle, States carry Title)", () => {
+  test("action entries let plugin own the title (LinkedTitle false, no hardcoded Title)", () => {
     const { profileManifest } = buildProfileManifests(DEFAULT_LAYOUT, "X", FIXED_OUTER, FIXED_PAGE);
     const actions = profileManifest.Controllers[0]?.Actions ?? {};
     for (const entry of Object.values(actions)) {
       expect(entry.ActionID).toBe("00000000-0000-0000-0000-000000000000");
-      expect(entry.LinkedTitle).toBe(true);
+      expect(entry.LinkedTitle).toBe(false);
       expect(entry.Name).toBeTruthy();
       expect(entry.Resources).toBeNull();
       expect(entry.State).toBe(0);
       expect(entry.States.length).toBe(1);
-      expect(entry.States[0]?.Title).toBeTruthy();
+      expect(entry.States[0]?.Title).toBeUndefined();
       expect(entry.UUID).toBeTruthy();
     }
   });

@@ -1,4 +1,6 @@
-import { dirname } from "node:path";
+import { appendFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Ensure cwd points at the .sdPlugin directory (this file's parent)
@@ -11,6 +13,15 @@ try {
   // cwd change is advisory; `import.meta.url` may not resolve in some
   // bundled runtimes. Let the SDK fall through to its own lookup.
 }
+
+const PLUGIN_LOG = join(homedir(), ".claudedeck", "plugin.log");
+const plog = (msg: string): void => {
+  try {
+    appendFileSync(PLUGIN_LOG, `${new Date().toISOString()} ${msg}\n`);
+  } catch {
+    // log writing is best-effort; never take down the plugin over it.
+  }
+};
 
 import streamDeck, {
   type KeyDownEvent,
@@ -80,6 +91,9 @@ abstract class PermissionAction extends SingletonAction {
   }
 
   override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+    plog(
+      `keyDown permission.${this.kind} pending=${pendingTarget?.sessionId.slice(0, 8) ?? "none"}`,
+    );
     if (!pendingTarget) return;
     bridge.send({
       type: "permission:respond",
@@ -170,13 +184,21 @@ async function repaintPermissions(): Promise<void> {
 }
 
 async function repaintSlots(): Promise<void> {
+  const details: string[] = [];
   for (const visible of sessionSlotAction.actions) {
     const key = visible as { coordinates?: { column: number; row: number } };
     const slot = slotFromCoordinates(key.coordinates);
     const session = slot === undefined ? undefined : slotManager.sessionAt(slot);
     const { title } = renderSessionSlot(session, focusedSessionId);
     await visible.setTitle(title);
+    details.push(`[${slot}=${session ? `"${title}"` : "∅"}]`);
   }
+  plog(
+    `repaintSlots managerSize=${slotManager.size()} ${details.join("")} ids=${slotManager
+      .list()
+      .map((s) => s.sessionId.slice(0, 8))
+      .join(",")}`,
+  );
 }
 
 async function repaintPlan(): Promise<void> {
@@ -207,6 +229,9 @@ bridge.on("state", async (state: BridgeState) => {
 });
 
 bridge.on("event", async (event: WsEvent) => {
+  plog(
+    `event ${event.type} slots=${slotManager.size()} visible=${sessionSlotAction.actions.length}`,
+  );
   switch (event.type) {
     case "session:update": {
       const session = (event as { session: SessionSnapshot }).session;

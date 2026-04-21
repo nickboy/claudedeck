@@ -8,9 +8,7 @@ let base: string;
 
 beforeEach(async () => {
   store = new StateStore({ now: () => Date.now() });
-  // Short permission timeout keeps PreToolUse tests snappy; production
-  // flow uses the 30s default.
-  server = await startServer({ host: "127.0.0.1", port: 0, store, permissionTimeoutMs: 100 });
+  server = await startServer({ host: "127.0.0.1", port: 0, store });
   base = `http://127.0.0.1:${server.port}`;
 });
 
@@ -125,14 +123,16 @@ describe("daemon HTTP server — /ws", () => {
     ws.close();
   });
 
-  test("PreToolUse HTTP response resolves with hookSpecificOutput once WS responds", async () => {
+  test("PreToolUse is fire-and-forget: WS permission:respond is observed but HTTP already closed", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    const wsMessages: string[] = [];
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
       ws.addEventListener("error", reject, { once: true });
     });
     ws.addEventListener("message", (e) => {
+      wsMessages.push(String(e.data));
       const parsed = JSON.parse(String(e.data)) as { type?: string };
       if (parsed.type === "permission:pending") {
         ws.send(
@@ -151,16 +151,21 @@ describe("daemon HTTP server — /ws", () => {
       tool_input: { command: "ls" },
     });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { hookSpecificOutput?: Record<string, unknown> };
-    expect(body.hookSpecificOutput).toMatchObject({
-      hookEventName: "PreToolUse",
-      permissionDecision: "allow",
-      permissionDecisionReason: "unit test",
-    });
+    // HTTP body carries only {received:true} — no blocking on plugin response.
+    const body = (await res.json()) as {
+      hookSpecificOutput?: Record<string, unknown>;
+      received?: boolean;
+    };
+    expect(body.hookSpecificOutput).toBeUndefined();
+    expect(body.received).toBe(true);
+    // But the plugin still sees permission:pending over WS.
+    await new Promise((r) => setTimeout(r, 50));
+    const types = wsMessages.map((m) => (JSON.parse(m) as { type: string }).type);
+    expect(types).toContain("permission:pending");
     ws.close();
   });
 
-  test("PreToolUse with no responder falls back to 'ask' after timeout", async () => {
+  test("PreToolUse with no responder returns empty body (Claude falls through to its own allowlist)", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
     const res = await postHook("PreToolUse", {
       session_id: "s1",
@@ -168,14 +173,14 @@ describe("daemon HTTP server — /ws", () => {
       tool_input: {},
     });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { hookSpecificOutput?: Record<string, unknown> };
-    expect(body.hookSpecificOutput).toMatchObject({
-      hookEventName: "PreToolUse",
-      permissionDecision: "ask",
-    });
-    const reason = (body.hookSpecificOutput as { permissionDecisionReason?: string })
-      ?.permissionDecisionReason;
-    expect(reason).toContain("daemon timeout");
+    const body = (await res.json()) as {
+      hookSpecificOutput?: Record<string, unknown>;
+      received?: boolean;
+    };
+    // No hookSpecificOutput means Claude doesn't see a permission override;
+    // it falls through to its normal allow-list rules instead of prompting.
+    expect(body.hookSpecificOutput).toBeUndefined();
+    expect(body.received).toBe(true);
   });
 
   test("WebSocket focus command updates store", async () => {
