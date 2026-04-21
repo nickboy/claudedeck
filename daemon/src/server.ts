@@ -14,8 +14,9 @@ export interface ServerOptions {
    * before falling back to an empty body (Claude uses its own
    * allow-list rules, no terminal prompt). Only applies when the
    * plugin is actually connected; with no subscribers the hook
-   * returns immediately. Default 5s — long enough for a physical key
-   * press, short enough that a missed press doesn't feel laggy.
+   * returns immediately. Default 20s — a comfortable window for
+   * glancing at the Stream Deck and pressing the right physical
+   * key, without stalling Claude indefinitely on a missed press.
    */
   permissionTimeoutMs?: number;
 }
@@ -89,7 +90,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         // through to its allow-list rather than prompting the user in
         // the terminal. Every other event stays fire-and-forget.
         if (event === "PreToolUse" && sockets.size > 0) {
-          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 5_000);
+          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 20_000);
         }
 
         try {
@@ -192,15 +193,16 @@ async function handlePreToolUse(
     // lets Claude fall through to its own allow-list, so a missed
     // key press just means Claude resolves via its existing rules.
     //
-    // Also clear the session's pendingPermission so the plugin's
-    // per-session UI drops the stale "waiting on key press" indicator
-    // when no one responded within the window. Without this, a
-    // timed-out permission leaves the Stream Deck key visually pending
-    // forever.
+    // Clear BOTH pendingPermission AND state. Without resetting state
+    // back to "thinking", the session stays red on the Stream Deck
+    // long after the permission expired, because slot color reads
+    // from session.state, not pendingPermission. "thinking" is the
+    // safe fallback: if Claude then allows via its allowlist and
+    // runs the tool, PostToolUse re-sets state appropriately.
     const timer = setTimeout(() => {
       finalise({ received: true });
       if (sessionId && store.get(sessionId)?.pendingPermission) {
-        store.update(sessionId, { pendingPermission: null });
+        store.update(sessionId, { pendingPermission: null, state: "thinking" });
       }
     }, timeoutMs);
 
