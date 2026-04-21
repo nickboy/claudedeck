@@ -1,3 +1,17 @@
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Ensure cwd points at the .sdPlugin directory (this file's parent)
+// so @elgato/streamdeck can read manifest.json via its default
+// relative path resolution. Stream Deck.app typically sets cwd to the
+// plugin root, but this guards against future behaviour changes.
+try {
+  process.chdir(dirname(dirname(fileURLToPath(import.meta.url))));
+} catch {
+  // cwd change is advisory; `import.meta.url` may not resolve in some
+  // bundled runtimes. Let the SDK fall through to its own lookup.
+}
+
 import streamDeck, {
   type KeyDownEvent,
   SingletonAction,
@@ -24,7 +38,16 @@ import { SessionSlotAction, renderSessionSlot, slotFromCoordinates } from "./act
 import { BridgeClient, type BridgeState } from "./bridgeClient";
 import { SessionSlotManager } from "./sessionSlots";
 
-const bridge = new BridgeClient();
+// Node 20 (Stream Deck's bundled runtime) lacks a global WebSocket.
+// Explicitly inject the `ws` package so the bridge client has
+// something to instantiate. In Bun / Node 22+ the global is present
+// and BridgeClient would fall back to it automatically.
+const wsModule = (await import("ws")) as unknown as {
+  WebSocket: new (url: string) => unknown;
+  default?: new (url: string) => unknown;
+};
+const WSImpl = (wsModule.WebSocket ?? wsModule.default) as unknown as typeof WebSocket;
+const bridge = new BridgeClient({ WebSocketImpl: WSImpl });
 const slotManager = new SessionSlotManager({ now: () => Date.now() });
 
 // Module-level shared state written by bridge events, read by action
@@ -258,17 +281,10 @@ for (const inst of permissionActions) streamDeck.actions.registerAction(inst);
 streamDeck.actions.registerAction(planUsageAction);
 streamDeck.actions.registerAction(menuAction);
 
-// Auto-switch connected MK.2 devices to our pre-arranged layout so users
-// never have to drag actions. The profile file ships inside the plugin
-// bundle; `DefaultLayout` is declared in manifest.json's Profiles array.
-streamDeck.devices.onDeviceDidConnect(async (ev) => {
-  try {
-    await streamDeck.profiles.switchToProfile(ev.device.id, "DefaultLayout");
-  } catch {
-    // User may already be on a custom profile, or device isn't a MK.2.
-    // Silently skip — respect the user's manual arrangement.
-  }
-});
+// Profile ships in the .sdPlugin bundle as ClaudeDeck.streamDeckProfile
+// and is imported on plugin install (declared in manifest.json's
+// Profiles array). Users select it from the profile dropdown when
+// they want it — no auto-switch, so a custom layout is respected.
 
 bridge.start();
 await streamDeck.connect();
