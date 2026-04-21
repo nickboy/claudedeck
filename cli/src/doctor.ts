@@ -1,4 +1,4 @@
-import { constants, accessSync, existsSync, readFileSync, statSync } from "node:fs";
+import { constants, accessSync, existsSync, readFileSync } from "node:fs";
 import { loadConfig } from "../../daemon/src/config";
 import { CLAUDEDECK_HOOK_TAG, HOOK_EVENTS } from "../../hooks/install";
 
@@ -130,32 +130,45 @@ export async function checkClaudeCli(opts: WhichOpts = {}): Promise<DoctorResult
   return { name: "claude-cli", ok: true, detail: result.stdout.trim() };
 }
 
+export interface KeychainProbeOpts {
+  /** Injection: spawns `security find-generic-password ...` in production. */
+  probe?: () => Promise<{ exitCode: number }>;
+  service?: string;
+}
+
 /**
- * Green when `~/.claudedeck/cookie` exists and has mode 0600; red otherwise.
- * Missing file is red (plan poller will emit `plan:error` until a cookie is set).
+ * Green when macOS Keychain has an entry under service
+ * `Claude Code-credentials` (where Claude Code writes its OAuth
+ * access token on login). We intentionally do NOT read the password
+ * — metadata presence is enough. Red tells the user to run
+ * `claude login`.
  */
-export function checkCookieConfigured(path: string): DoctorResult {
-  if (!existsSync(path)) {
+export async function checkKeychainCredentials(
+  opts: KeychainProbeOpts = {},
+): Promise<DoctorResult> {
+  const service = opts.service ?? "Claude Code-credentials";
+  const probe =
+    opts.probe ??
+    (async () => {
+      const proc = Bun.spawn(["security", "find-generic-password", "-s", service], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { exitCode: await proc.exited };
+    });
+  const result = await probe();
+  if (result.exitCode !== 0) {
     return {
-      name: "cookie-configured",
+      name: "keychain-credentials",
       ok: false,
-      detail: `missing ${path} (run \`claudedeck cookie-set\`)`,
+      detail: `no '${service}' entry — run \`claude login\``,
     };
   }
-  try {
-    const mode = statSync(path).mode & 0o777;
-    if (mode !== 0o600) {
-      return {
-        name: "cookie-configured",
-        ok: false,
-        detail: `mode ${mode.toString(8).padStart(3, "0")} (expected 600) at ${path}`,
-      };
-    }
-    return { name: "cookie-configured", ok: true, detail: path };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { name: "cookie-configured", ok: false, detail: msg };
-  }
+  return {
+    name: "keychain-credentials",
+    ok: true,
+    detail: `'${service}' present`,
+  };
 }
 
 export function checkConfig(path: string): DoctorResult {
@@ -177,20 +190,20 @@ export interface DoctorOpts {
   launchctl?: Proc;
   which?: Proc;
   configPath: string;
-  cookiePath: string;
+  keychainProbe?: KeychainProbeOpts["probe"];
 }
 
 export async function runDoctor(opts: DoctorOpts): Promise<DoctorResult[]> {
-  const [binary, daemon, hooks, launchd, claudeCli, config, cookie] = await Promise.all([
+  const [binary, daemon, hooks, launchd, claudeCli, config, keychain] = await Promise.all([
     Promise.resolve(checkDaemonBinary(opts.daemonBinaryPath)),
     checkDaemonRunning({ url: opts.daemonUrl, fetch: opts.daemonFetch }),
     Promise.resolve(checkHooksInstalled(opts.settingsPath)),
     checkLaunchd({ label: opts.launchdLabel, launchctl: opts.launchctl }),
     checkClaudeCli({ which: opts.which }),
     Promise.resolve(checkConfig(opts.configPath)),
-    Promise.resolve(checkCookieConfigured(opts.cookiePath)),
+    checkKeychainCredentials({ probe: opts.keychainProbe }),
   ]);
-  return [binary, daemon, hooks, launchd, claudeCli, config, cookie];
+  return [binary, daemon, hooks, launchd, claudeCli, config, keychain];
 }
 
 export function formatDoctor(results: DoctorResult[]): string {

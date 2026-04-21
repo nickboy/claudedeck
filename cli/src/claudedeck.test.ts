@@ -57,7 +57,7 @@ describe("CLI dispatch", () => {
     expect(io.out).toContain("claude");
     expect(io.out).toContain("status");
     expect(io.out).toContain("logs");
-    expect(io.out).toContain("cookie-set");
+    expect(io.out).toContain("install");
   });
 
   test("no args prints usage to stderr and exits 1", async () => {
@@ -157,41 +157,6 @@ describe("claudedeck setup", () => {
 
     const plistPath = join(launchAgentsDir, `${DEFAULT_LABEL}.plist`);
     expect(existsSync(plistPath)).toBe(false);
-  });
-});
-
-describe("claudedeck cookie-set", () => {
-  test("dispatches to runCookieSet and writes chmod-600 file", async () => {
-    const io = captureOutput();
-    const cookiePath = join(claudedeckDir, "cookie");
-    const code = await runCli(
-      ["cookie-set"],
-      baseOpts({
-        cookiePath,
-        cookieReader: async () => "sessionKey=xyz\n",
-      }),
-      io,
-    );
-    expect(code).toBe(0);
-    expect(existsSync(cookiePath)).toBe(true);
-    expect(readFileSync(cookiePath, "utf8")).toBe("sessionKey=xyz");
-    expect(io.out).toContain("cookie saved");
-  });
-
-  test("idempotent — second invocation overwrites the value", async () => {
-    const io = captureOutput();
-    const cookiePath = join(claudedeckDir, "cookie");
-    await runCli(["cookie-set"], baseOpts({ cookiePath, cookieReader: async () => "one\n" }), io);
-    await runCli(["cookie-set"], baseOpts({ cookiePath, cookieReader: async () => "two\n" }), io);
-    expect(readFileSync(cookiePath, "utf8")).toBe("two");
-  });
-
-  test("defaults cookie path to <claudedeckDir>/cookie", async () => {
-    const io = captureOutput();
-    const code = await runCli(["cookie-set"], baseOpts({ cookieReader: async () => "abc\n" }), io);
-    expect(code).toBe(0);
-    // baseOpts leaves cookiePath undefined → default path under claudedeckDir
-    expect(existsSync(join(claudedeckDir, "cookie"))).toBe(true);
   });
 });
 

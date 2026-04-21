@@ -5,10 +5,10 @@ import { join } from "node:path";
 import {
   checkClaudeCli,
   checkConfig,
-  checkCookieConfigured,
   checkDaemonBinary,
   checkDaemonRunning,
   checkHooksInstalled,
+  checkKeychainCredentials,
   checkLaunchd,
   runDoctor,
 } from "./doctor";
@@ -200,39 +200,40 @@ describe("checkConfig", () => {
   });
 });
 
-describe("checkCookieConfigured", () => {
-  test("green when file exists with mode 0600", () => {
-    const path = join(dir, "cookie");
-    writeFileSync(path, "abc");
-    chmodSync(path, 0o600);
-    const result = checkCookieConfigured(path);
+describe("checkKeychainCredentials", () => {
+  test("green when keychain probe exits 0", async () => {
+    const result = await checkKeychainCredentials({
+      probe: async () => ({ exitCode: 0 }),
+    });
     expect(result.ok).toBe(true);
-    expect(result.name).toBe("cookie-configured");
-    expect(result.detail).toContain(path);
+    expect(result.name).toBe("keychain-credentials");
+    expect(result.detail).toContain("present");
   });
 
-  test("red when file does not exist", () => {
-    const result = checkCookieConfigured(join(dir, "nope"));
+  test("red when keychain probe exits non-zero", async () => {
+    const result = await checkKeychainCredentials({
+      probe: async () => ({ exitCode: 44 }),
+    });
     expect(result.ok).toBe(false);
-    expect(result.detail).toMatch(/missing/);
-    expect(result.detail).toContain("cookie-set");
+    expect(result.detail).toContain("claude login");
   });
 
-  test("red when mode is not 0600", () => {
-    const path = join(dir, "cookie");
-    writeFileSync(path, "abc");
-    chmodSync(path, 0o644);
-    const result = checkCookieConfigured(path);
-    expect(result.ok).toBe(false);
-    expect(result.detail).toMatch(/644/);
+  test("honours custom service name", async () => {
+    let seenService: string | undefined;
+    const result = await checkKeychainCredentials({
+      service: "My Custom",
+      probe: async () => {
+        seenService = "injected";
+        return { exitCode: 0 };
+      },
+    });
+    expect(seenService).toBe("injected");
+    expect(result.detail).toContain("My Custom");
   });
 });
 
 describe("runDoctor", () => {
   test("runs all checks and aggregates results", async () => {
-    const cookiePath = join(dir, "cookie");
-    writeFileSync(cookiePath, "abc");
-    chmodSync(cookiePath, 0o600);
     const results = await runDoctor({
       daemonBinaryPath: join(dir, "no-bin"),
       daemonUrl: "http://unused",
@@ -242,20 +243,19 @@ describe("runDoctor", () => {
       launchctl: async () => ({ stdout: "com.nickboy.claudedeck 999 0", exitCode: 0 }),
       which: async () => ({ stdout: "/usr/local/bin/claude", exitCode: 0 }),
       configPath: join(dir, "config.toml"),
-      cookiePath,
+      keychainProbe: async () => ({ exitCode: 0 }),
     });
     expect(results.map((r) => r.name).sort()).toEqual(
       [
         "claude-cli",
         "config",
-        "cookie-configured",
         "daemon-binary",
         "daemon-running",
         "hooks-installed",
+        "keychain-credentials",
         "launchd",
       ].sort(),
     );
-    // daemon-binary and hooks-installed should be red; others green.
     const byName = Object.fromEntries(results.map((r) => [r.name, r]));
     expect(byName["daemon-binary"]?.ok).toBe(false);
     expect(byName["hooks-installed"]?.ok).toBe(false);
@@ -263,6 +263,6 @@ describe("runDoctor", () => {
     expect(byName.launchd?.ok).toBe(true);
     expect(byName["claude-cli"]?.ok).toBe(true);
     expect(byName.config?.ok).toBe(true);
-    expect(byName["cookie-configured"]?.ok).toBe(true);
+    expect(byName["keychain-credentials"]?.ok).toBe(true);
   });
 });
