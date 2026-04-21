@@ -313,9 +313,13 @@ bridge.on("event", async (event: WsEvent) => {
         // new pending arrives) one-press, while still not stealing
         // focus from a session the user is actively deciding on.
         const focusedHasPending = focusedSessionId ? pendingBySession.has(focusedSessionId) : false;
+        const preFocus = focusedSessionId;
         if (!focusedSessionId || !focusedHasPending) {
           focusedSessionId = perm.sessionId;
         }
+        plog(
+          `permission:pending incoming sid=${perm.sessionId.slice(0, 8)} tool=${perm.permission.toolName} preFocus=${preFocus?.slice(0, 8) ?? "none"} postFocus=${focusedSessionId?.slice(0, 8) ?? "none"} totalPending=${pendingBySession.size}`,
+        );
         await repaintPermissions();
         await repaintSlots();
       }

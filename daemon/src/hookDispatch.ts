@@ -94,13 +94,18 @@ export function dispatchHook(
               // blocking semantics still work.
             },
       };
-      // `permission-pending` (red) not `tool` (amber) — a PreToolUse
-      // that's still gating the hook response is semantically "I'm
-      // asking you for permission", not "I'm executing a tool". The
-      // slot colour needs to be visually distinct so the user notices
-      // which session is waiting on them. PostToolUse transitions
-      // back to `thinking` below.
-      store.update(sessionId, { state: "permission-pending", pendingPermission });
+      // `tool` (amber), not `permission-pending` (red). A PreToolUse
+      // fires for every single tool call — even ones Claude is about
+      // to allow immediately via its own allow-list. Turning the slot
+      // red for every call was causing "slot flashes red constantly
+      // during normal operation" (Nick's feedback 2026-04-20). Amber
+      // signals "tool in progress"; the red `permission-pending` state
+      // is reserved for a future escalation when a pending has been
+      // unresolved past a threshold (not yet implemented). Meanwhile,
+      // Row 2 keys still show the session code + tool name whenever
+      // a pending is active, so user attention is still drawn
+      // through titles, just not via slot colour noise.
+      store.update(sessionId, { state: "tool", pendingPermission });
       return;
     }
 

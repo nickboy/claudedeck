@@ -166,7 +166,12 @@ function handleCommand(cmd: WsCommand, store: StateStore): void {
       // call. Timing-out-but-still-respond is a no-op because the
       // timer's finalise() set `resolved = true` first.
       session.pendingPermission.respond(cmd.decision, cmd.reason);
-      store.update(cmd.sessionId, { pendingPermission: null });
+      // Reset state to "thinking" regardless of decision. If Claude
+      // goes on to run the tool (allow), PostToolUse will overwrite
+      // this — idempotent. If Claude denies, state should revert
+      // from the red "permission-pending" swatch rather than stay
+      // stuck red until the next prompt.
+      store.update(cmd.sessionId, { pendingPermission: null, state: "thinking" });
       return;
     }
   }
