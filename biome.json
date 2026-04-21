@@ -7,7 +7,12 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "ignore": ["dist", "node_modules", "*.plist"]
+    "ignore": [
+      "dist",
+      "node_modules",
+      "*.plist",
+      "plugin/com.nickboy.claudedeck.sdPlugin/manifest.json"
+    ]
   },
   "formatter": {
     "enabled": true,

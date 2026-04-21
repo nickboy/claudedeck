@@ -5,20 +5,22 @@ branch protection on `main`, and the known Phase-0 concessions.
 
 ## Jobs in `.github/workflows/ci.yml`
 
-Five of six jobs run on `ubuntu-latest`; **only `build`** runs on
-`macos-latest` because `--target=bun-darwin-arm64` + \`codesign\`
-require macOS. The `plutil -lint` check in `hooks/launchd.test.ts`
-self-skips on non-Darwin via `test.skipIf(process.platform !==
-"darwin")`. Branch protection on `main` requires **all six** contexts
-below to pass before a PR can be merged.
+**All six jobs run on `ubuntu-latest`.** Bun cross-compiles to
+`bun-darwin-arm64` from Linux, so `build` doesn't need a mac runner.
+The one mac-specific unit test (`hooks/launchd.test.ts`'s `plutil
+-lint`) self-skips on non-Darwin via `test.skipIf(process.platform
+!== "darwin")`. Codesigning happens at local install time, not in
+CI. Branch protection on `main` requires all six contexts below to
+pass before a PR can be merged.
 
-### Why not all macos-latest?
+### Why not macos-latest?
 
-\`macos-latest\` runners are billed at **10× the per-minute rate** of
-\`ubuntu-latest\`. Keeping cheap jobs on ubuntu drops per-run cost by
-~75% without sacrificing coverage (the TypeScript + Bun + unit test
-behaviour is identical; only platform-specific paths benefit from a
-mac runner).
+macos-latest runners bill at **10× the per-minute rate** of
+ubuntu-latest. Nothing the project actually needs requires macOS in
+CI — cross-compilation works on Linux, unit tests are OS-agnostic,
+and codesigning is a local install-time concern. Staying fully on
+ubuntu pulls per-run cost down to roughly 10% of the original
+all-macos pipeline without sacrificing coverage.
 
 | Job                | Purpose                                                                 |
 | ------------------ | ----------------------------------------------------------------------- |
