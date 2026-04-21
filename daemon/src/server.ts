@@ -128,6 +128,27 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         for (const session of store.list()) {
           ws.send(JSON.stringify({ type: "session:update", session }));
         }
+        // Replay pending permissions for sessions whose PreToolUse
+        // arrived during a plugin disconnect window. Without this,
+        // the plugin sees `hasPendingPermission=true` on a session:update
+        // snapshot but has no `toolName` (which only came via the
+        // original permission:pending event) — so Row 2 never lights up
+        // for that session and the user's press has no target.
+        for (const sessionId of store.list().map((s) => s.sessionId)) {
+          const full = store.get(sessionId);
+          if (full?.pendingPermission) {
+            ws.send(
+              JSON.stringify({
+                type: "permission:pending",
+                sessionId,
+                permission: {
+                  toolName: full.pendingPermission.toolName,
+                  hookEventName: full.pendingPermission.hookEventName,
+                },
+              }),
+            );
+          }
+        }
       },
       message(ws, message) {
         void ws; // referenced for handler contract
