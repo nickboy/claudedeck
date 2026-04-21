@@ -25,12 +25,12 @@
     {
       "Name": "Placeholder",
       "UUID": "com.nickboy.claudedeck.placeholder",
-      "Icon": "icon",
+      "Icon": "images/placeholder",
       "Tooltip": "ClaudeDeck placeholder — reflects daemon bridge state.",
       "SupportedInMultiActions": false,
       "States": [
         {
-          "Image": "icon",
+          "Image": "images/placeholder",
           "TitleAlignment": "middle",
           "FontSize": 14
         }
@@ -39,12 +39,12 @@
     {
       "Name": "Session Slot",
       "UUID": "com.nickboy.claudedeck.session-slot",
-      "Icon": "icon",
+      "Icon": "images/session-slot",
       "Tooltip": "Displays one Claude Code session.",
       "SupportedInMultiActions": false,
       "States": [
         {
-          "Image": "icon",
+          "Image": "images/session-slot",
           "TitleAlignment": "middle",
           "FontSize": 12
         }
@@ -53,12 +53,12 @@
     {
       "Name": "Permission — Yes",
       "UUID": "com.nickboy.claudedeck.permission.yes",
-      "Icon": "icon",
+      "Icon": "images/permission-yes",
       "Tooltip": "Allow the pending PreToolUse request.",
       "SupportedInMultiActions": false,
       "States": [
         {
-          "Image": "icon",
+          "Image": "images/permission-yes",
           "TitleAlignment": "middle",
           "FontSize": 14
         }
@@ -67,12 +67,12 @@
     {
       "Name": "Permission — No",
       "UUID": "com.nickboy.claudedeck.permission.no",
-      "Icon": "icon",
+      "Icon": "images/permission-no",
       "Tooltip": "Deny the pending PreToolUse request.",
       "SupportedInMultiActions": false,
       "States": [
         {
-          "Image": "icon",
+          "Image": "images/permission-no",
           "TitleAlignment": "middle",
           "FontSize": 14
         }
@@ -81,12 +81,12 @@
     {
       "Name": "Permission — Always",
       "UUID": "com.nickboy.claudedeck.permission.always",
-      "Icon": "icon",
+      "Icon": "images/permission-always",
       "Tooltip": "Allow pending request and similar future requests.",
       "SupportedInMultiActions": false,
       "States": [
         {
-          "Image": "icon",
+          "Image": "images/permission-always",
           "TitleAlignment": "middle",
           "FontSize": 14
         }
@@ -95,12 +95,12 @@
     {
       "Name": "Plan Usage",
       "UUID": "com.nickboy.claudedeck.plan-usage",
-      "Icon": "icon",
+      "Icon": "images/plan-usage",
       "Tooltip": "Claude Max plan usage — click to cycle metrics.",
       "SupportedInMultiActions": false,
       "States": [
         {
-          "Image": "icon",
+          "Image": "images/plan-usage",
           "TitleAlignment": "middle",
           "FontSize": 12
         }
@@ -109,12 +109,12 @@
     {
       "Name": "Menu",
       "UUID": "com.nickboy.claudedeck.menu",
-      "Icon": "icon",
+      "Icon": "images/menu",
       "Tooltip": "ClaudeDeck menu / diagnostic — click to toggle view.",
       "SupportedInMultiActions": false,
       "States": [
         {
-          "Image": "icon",
+          "Image": "images/menu",
           "TitleAlignment": "middle",
           "FontSize": 14
         }
