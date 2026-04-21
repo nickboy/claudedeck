@@ -75,6 +75,21 @@ function truncate(s: string, max: number): string {
   return s.length <= max ? s : s.slice(0, max);
 }
 
+/**
+ * SVG data URL for the Stream Deck SDK's `setImage`. Empty slots get
+ * the static `>_` placeholder; active slots get a solid state-color
+ * swatch so the physical key is visually coded `idle` / `thinking` /
+ * `tool` / `permission-pending` / `done` / `error` at a glance. Title
+ * text (set separately via `setTitle`) renders on top of this image.
+ */
+export function renderSessionSlotImage(render: { backgroundHex: string; dim: boolean }): string {
+  const iconOverlay = render.dim
+    ? `<rect x="12" y="20" width="48" height="32" rx="4" fill="none" stroke="#89b4fa" stroke-width="2"/><text x="36" y="42" font-family="monospace" font-size="14" font-weight="bold" fill="#89b4fa" text-anchor="middle">&gt;_</text>`
+    : "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72"><rect width="72" height="72" fill="${render.backgroundHex}"/>${iconOverlay}</svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 /* ----------------------------------------------------------------------
  * SDK adapter
  *

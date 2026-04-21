@@ -178,6 +178,7 @@ async function handlePreToolUse(
 ): Promise<Response> {
   return new Promise<Response>((resolve) => {
     let resolved = false;
+    const sessionId = typeof payload.session_id === "string" ? payload.session_id : undefined;
     const finalise = (body: Record<string, unknown>): void => {
       if (resolved) return;
       resolved = true;
@@ -190,8 +191,17 @@ async function handlePreToolUse(
     // terminal for every tool call (worst UX). Empty `{received:true}`
     // lets Claude fall through to its own allow-list, so a missed
     // key press just means Claude resolves via its existing rules.
+    //
+    // Also clear the session's pendingPermission so the plugin's
+    // per-session UI drops the stale "waiting on key press" indicator
+    // when no one responded within the window. Without this, a
+    // timed-out permission leaves the Stream Deck key visually pending
+    // forever.
     const timer = setTimeout(() => {
       finalise({ received: true });
+      if (sessionId && store.get(sessionId)?.pendingPermission) {
+        store.update(sessionId, { pendingPermission: null });
+      }
     }, timeoutMs);
 
     try {
