@@ -16,3 +16,6 @@ plugin/*.sdPlugin/bin/plugin.js
 
 # Runtime artifacts living outside the repo (defensive)
 ~/.claudedeck/cookie
+
+# Built Stream Deck profile (regenerated via `make plugin-profile`)
+plugin/*.sdPlugin/*.streamDeckProfile

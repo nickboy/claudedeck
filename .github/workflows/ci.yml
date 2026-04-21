@@ -1,10 +1,10 @@
 name: CI
 
-# Cost note: macos-latest runners bill 10x ubuntu-latest minutes.
-# Jobs that don't need macOS-specific syscalls run on ubuntu. Only
-# `build` (produces a bun-darwin-arm64 binary we distribute) stays on
-# macos-latest. `hooks/launchd.test.ts`'s plutil check self-skips on
-# non-macOS via `test.skipIf(process.platform !== 'darwin')`.
+# All 6 jobs on ubuntu-latest. macos-latest bills 10× per-minute and
+# we don't need it — Bun cross-compiles to bun-darwin-arm64 from
+# Linux, and `hooks/launchd.test.ts`'s `plutil -lint` check self-
+# skips on non-Darwin via `test.skipIf(process.platform !== 'darwin')`.
+# Codesigning happens at local install time, not in CI.
 
 on:
   push:
@@ -65,11 +65,11 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test daemon/test/integration
 
-  # Build stays on macOS because `--target=bun-darwin-arm64` + codesign
-  # require a macOS runner. Everything else moved to ubuntu for ~75% of
-  # the per-run CI minute cost.
+  # All jobs — including build — run on ubuntu. Bun cross-compiles to
+  # bun-darwin-arm64 from any host. CI artefact is unsigned; local
+  # `make release` does the ad-hoc codesign step at install time.
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     needs: install
     steps:
       - uses: actions/checkout@v4

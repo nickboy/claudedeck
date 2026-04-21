@@ -119,12 +119,21 @@ export function buildProfileManifests(
   };
 }
 
+/**
+ * Fixed profile-id ensures the rebuilt .streamDeckProfile is byte-
+ * identical on every `make plugin-profile` run, so the file can be
+ * safely committed without churn. Stream Deck app just needs a
+ * syntactically-valid 32-hex UUID; the string itself is opaque.
+ */
+const DEFAULT_PROFILE_ID = "c1a5de5c-d6c9-4e40-aa5b-0123456789ab";
+
 export function writeProfileArchive(
   outputPath: string,
   layout: readonly SlotSpec[] = DEFAULT_LAYOUT,
   profileName = "ClaudeDeck",
+  profileId: string = DEFAULT_PROFILE_ID,
 ): void {
-  const { topManifest, profileManifest, profileId } = buildProfileManifests(layout, profileName);
+  const { topManifest, profileManifest } = buildProfileManifests(layout, profileName, profileId);
   const staging = mkdtempSync(join(tmpdir(), "claudedeck-profile-"));
   try {
     mkdirSync(join(staging, "Profiles", profileId), { recursive: true });
