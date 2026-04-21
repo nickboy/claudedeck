@@ -14,9 +14,10 @@ export interface ServerOptions {
    * before falling back to an empty body (Claude uses its own
    * allow-list rules, no terminal prompt). Only applies when the
    * plugin is actually connected; with no subscribers the hook
-   * returns immediately. Default 20s — a comfortable window for
-   * glancing at the Stream Deck and pressing the right physical
-   * key, without stalling Claude indefinitely on a missed press.
+   * returns immediately. Default 60s — long enough for the user to
+   * notice the Stream Deck, context-switch, find the right key, and
+   * press. Shorter windows (tried 5s → 20s) repeatedly left Nick
+   * pressing just past the cutoff.
    */
   permissionTimeoutMs?: number;
 }
@@ -90,7 +91,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         // through to its allow-list rather than prompting the user in
         // the terminal. Every other event stays fire-and-forget.
         if (event === "PreToolUse" && sockets.size > 0) {
-          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 20_000);
+          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 60_000);
         }
 
         try {
