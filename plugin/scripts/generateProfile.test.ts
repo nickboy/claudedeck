@@ -11,9 +11,12 @@ describe("buildProfileManifests", () => {
     expect(profileId.length).toBeGreaterThan(10);
 
     expect(topManifest.Name).toBe("ClaudeDeck");
-    expect(topManifest.Version).toBe("2.0");
+    expect(topManifest.Version).toBe("3.0");
+    expect(topManifest.AppIdentifier).toBe("*");
+    expect(topManifest.Device.Model).toBe("20GBA9901");
     expect(topManifest.Pages.Pages).toContain(profileId);
     expect(topManifest.Pages.Current).toBe(profileId);
+    expect(topManifest.Pages.Default).toBe(profileId);
 
     const actions = profileManifest.Controllers[0]?.Actions;
     expect(actions).toBeDefined();

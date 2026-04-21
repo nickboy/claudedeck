@@ -52,22 +52,25 @@ export interface ActionEntry {
   UUID: string;
   ActionID: string;
   Name: string;
-  Settings: Record<string, unknown> | null;
+  Settings: Record<string, unknown>;
   State: number;
   States: Array<Record<string, unknown>>;
   LinkedTitle: boolean;
+  Resources: null;
 }
 
 export interface ProfileManifest {
   Controllers: Array<{ Actions: Record<string, ActionEntry>; Type: "Keypad" | "Encoder" }>;
+  Icon: string;
+  Name: string;
 }
 
 export interface TopManifest {
+  AppIdentifier: string;
+  Device: { Model: string; UUID: string };
   Name: string;
-  Version: "2.0";
-  Pages: { Current: string; Pages: string[] };
-  DeviceModel: string;
-  Readonly: boolean;
+  Pages: { Current: string; Default: string; Pages: string[] };
+  Version: "3.0";
 }
 
 const NULL_UUID = "00000000-0000-0000-0000-000000000000";
@@ -98,22 +101,25 @@ export function buildProfileManifests(
       UUID: slot.uuid,
       ActionID: NULL_UUID,
       Name: slot.name,
-      Settings: null,
+      Settings: {},
       State: 0,
-      States: [{ Title: "" }],
-      LinkedTitle: true,
+      States: [{}],
+      LinkedTitle: false,
+      Resources: null,
     };
   }
   return {
     topManifest: {
+      AppIdentifier: "*",
+      Device: { Model: "20GBA9901", UUID: "" },
       Name: name,
-      Version: "2.0",
-      Pages: { Current: profileId, Pages: [profileId] },
-      DeviceModel: "20GBA9901", // MK.2 model number; Elgato app is lenient but this matches
-      Readonly: false,
+      Pages: { Current: profileId, Default: profileId, Pages: [profileId] },
+      Version: "3.0",
     },
     profileManifest: {
       Controllers: [{ Actions: actions, Type: "Keypad" }],
+      Icon: "",
+      Name: "",
     },
     profileId,
   };
