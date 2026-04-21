@@ -75,6 +75,9 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           return Response.json({ error: "invalid JSON" }, { status: 400 });
         }
 
+        const sid = typeof payload.session_id === "string" ? payload.session_id : "?";
+        console.log(`hook ${event} session=${sid.slice(0, 8)} subs=${sockets.size}`);
+
         if (event === "PreToolUse") {
           return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 30_000);
         }
@@ -94,6 +97,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
     websocket: {
       open(ws) {
         sockets.add(ws);
+        console.log(`ws open id=${ws.data.id} (${sockets.size} total)`);
         const ready: WsEvent = { type: "daemon:ready", version };
         ws.send(JSON.stringify(ready));
         for (const session of store.list()) {
@@ -112,6 +116,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
       },
       close(ws) {
         sockets.delete(ws);
+        console.log(`ws close id=${ws.data.id} (${sockets.size} remaining)`);
       },
     },
   });
