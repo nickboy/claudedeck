@@ -134,15 +134,15 @@ it live in `docs/ci.md`.
   `willAppear` re-fire. Permanent fix is an SDK quirk — tracked for
   later.
 
-- **PreToolUse hooks are fire-and-forget.** Daemon does NOT block
-  Claude waiting for a Stream Deck permission key press. Instead,
-  the hook returns `{received: true}` immediately and Claude falls
-  through to its own allow-list in `~/.claude/settings.local.json`.
-  Pressing a permission key on the device is observed by the daemon
-  (logged, UI updated) but has no effect on Claude's decision for
-  that tool call. Matches the upstream AgentDeck design. See
-  `docs/deferred.md` §3 for why — a blocking round-trip needs a
-  different transport than per-hook HTTP.
+- **PreToolUse is gated on plugin subscription with a 5 s cap.** When
+  a Stream Deck plugin is connected (`subs > 0`), the daemon holds the
+  hook HTTP response for up to 5 s waiting for a physical key press
+  (`permission:respond` WS command). If the user presses within that
+  window, the decision (`allow`/`deny`) flows back to Claude via
+  `hookSpecificOutput`. If no one presses, the timeout body is empty
+  and Claude falls through to its own allow-list — no terminal
+  prompt. With no plugin connected, the hook returns immediately.
+  See `docs/deferred.md` §3 for full semantics.
 
 ## Scope (v1)
 

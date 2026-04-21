@@ -8,7 +8,8 @@ let base: string;
 
 beforeEach(async () => {
   store = new StateStore({ now: () => Date.now() });
-  server = await startServer({ host: "127.0.0.1", port: 0, store });
+  // Short permission timeout keeps tests snappy; prod uses 5s default.
+  server = await startServer({ host: "127.0.0.1", port: 0, store, permissionTimeoutMs: 100 });
   base = `http://127.0.0.1:${server.port}`;
 });
 
@@ -123,16 +124,14 @@ describe("daemon HTTP server — /ws", () => {
     ws.close();
   });
 
-  test("PreToolUse is fire-and-forget: WS permission:respond is observed but HTTP already closed", async () => {
+  test("PreToolUse with a connected plugin: WS permission:respond writes hookSpecificOutput into the HTTP body", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
-    const wsMessages: string[] = [];
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
       ws.addEventListener("error", reject, { once: true });
     });
     ws.addEventListener("message", (e) => {
-      wsMessages.push(String(e.data));
       const parsed = JSON.parse(String(e.data)) as { type?: string };
       if (parsed.type === "permission:pending") {
         ws.send(
@@ -151,22 +150,24 @@ describe("daemon HTTP server — /ws", () => {
       tool_input: { command: "ls" },
     });
     expect(res.status).toBe(200);
-    // HTTP body carries only {received:true} — no blocking on plugin response.
-    const body = (await res.json()) as {
-      hookSpecificOutput?: Record<string, unknown>;
-      received?: boolean;
-    };
-    expect(body.hookSpecificOutput).toBeUndefined();
-    expect(body.received).toBe(true);
-    // But the plugin still sees permission:pending over WS.
-    await new Promise((r) => setTimeout(r, 50));
-    const types = wsMessages.map((m) => (JSON.parse(m) as { type: string }).type);
-    expect(types).toContain("permission:pending");
+    const body = (await res.json()) as { hookSpecificOutput?: Record<string, unknown> };
+    expect(body.hookSpecificOutput).toMatchObject({
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      permissionDecisionReason: "unit test",
+    });
     ws.close();
   });
 
-  test("PreToolUse with no responder returns empty body (Claude falls through to its own allowlist)", async () => {
+  test("PreToolUse with a connected plugin that ignores the prompt: times out with empty body", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
+    // Connect a silent subscriber so sockets.size > 0 (triggers the gated
+    // path) but don't send permission:respond — force the timeout branch.
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
     const res = await postHook("PreToolUse", {
       session_id: "s1",
       tool_name: "Bash",
@@ -177,10 +178,29 @@ describe("daemon HTTP server — /ws", () => {
       hookSpecificOutput?: Record<string, unknown>;
       received?: boolean;
     };
-    // No hookSpecificOutput means Claude doesn't see a permission override;
-    // it falls through to its normal allow-list rules instead of prompting.
     expect(body.hookSpecificOutput).toBeUndefined();
     expect(body.received).toBe(true);
+    ws.close();
+  });
+
+  test("PreToolUse with no subscribers: returns immediately (no blocking)", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
+    const started = Date.now();
+    const res = await postHook("PreToolUse", {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: {},
+    });
+    const elapsed = Date.now() - started;
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      hookSpecificOutput?: Record<string, unknown>;
+      received?: boolean;
+    };
+    expect(body.hookSpecificOutput).toBeUndefined();
+    expect(body.received).toBe(true);
+    // If the timeout gate wasn't skipped, this would be >= 100ms.
+    expect(elapsed).toBeLessThan(100);
   });
 
   test("WebSocket focus command updates store", async () => {
