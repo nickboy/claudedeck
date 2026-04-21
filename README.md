@@ -34,6 +34,19 @@ confirm all systems green.
 
 Make sure `~/.local/bin` is on your `$PATH`.
 
+## Register plugin with Stream Deck.app
+
+```bash
+make plugin && make plugin-link
+```
+
+The plugin bundles a `DefaultLayout.streamDeckProfile` that
+pre-arranges all 15 keys (10 × Session Slot, 3 × Permission keys,
+Plan Usage, Menu). When Stream Deck.app detects the plugin for the
+first time it offers to apply the profile; subsequent MK.2 connects
+auto-switch via the plugin's `onDeviceDidConnect` hook. No manual
+drag-and-drop.
+
 ## Verify
 
 ```bash

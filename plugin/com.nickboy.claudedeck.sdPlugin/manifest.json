@@ -124,6 +124,16 @@
   "Category": "Developer Tools",
   "CategoryIcon": "icon",
   "ApplicationsToMonitor": {
-    "mac": ["com.mitchellh.ghostty"]
-  }
+    "mac": [
+      "com.mitchellh.ghostty"
+    ]
+  },
+  "Profiles": [
+    {
+      "Name": "DefaultLayout",
+      "DeviceType": 0,
+      "Readonly": false,
+      "DontAutoSwitchWhenInstalled": false
+    }
+  ]
 }

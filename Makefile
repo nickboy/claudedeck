@@ -31,8 +31,13 @@ roundtrip:
 	bun run cli/src/claudedeck.ts test-roundtrip
 
 # Plugin targets (Stream Deck MK.2)
-plugin:
+plugin: plugin-profile
 	bun build --target=node plugin/src/plugin.ts --outfile plugin/com.nickboy.claudedeck.sdPlugin/bin/plugin.js
+
+# Regenerate DefaultLayout.streamDeckProfile inside the .sdPlugin bundle
+# so a fresh install auto-arranges all 15 MK.2 keys (no drag-and-drop).
+plugin-profile:
+	bun run plugin/scripts/generateProfile.ts
 
 plugin-link: plugin
 	@test -x "$${HOME}/.bun/bin/streamdeck" || (echo 'streamdeck CLI missing at ~/.bun/bin/streamdeck' && exit 1)
