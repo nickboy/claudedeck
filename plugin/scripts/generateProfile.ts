@@ -4,18 +4,23 @@
  * bundle so users pick "ClaudeDeck" from the Stream Deck profile
  * dropdown (no drag-and-drop, no auto-switch — user chooses).
  *
- * Format reverse-engineered from data-enabler/streamdeck-profile-generator
- * (known-working against Stream Deck.app 6.x). Key quirks:
+ * Format derived from an on-disk Stream Deck.app v6 profile (Version
+ * 3.0). Key quirks:
  *
- *   <profileUuid>.sdProfile/
- *     manifest.json               ← top-level, minimal
+ *   <outerUuid>.sdProfile/
+ *     manifest.json                   ← Version: "3.0", AppIdentifier, Pages.*
  *     Profiles/
- *       <folderId>/               ← base32-hash of uuid, NOT the uuid
- *         manifest.json           ← inner, just Controllers
+ *       <PAGE-UUID-UPPERCASE>/        ← same uuid as Pages.Current, case-flipped
+ *         manifest.json               ← Controllers, Icon: "", Name: ""
  *
- * The folder name inside `Profiles/` is a base32-encoded 26-char hash
- * of the UUID (ending in `Z`). Elgato staff won't document this; the
- * hash is derived from exported profiles. See `profileFolderId()`.
+ * The OUTER uuid (wrapper dir name) and the PAGE uuid (inner dir +
+ * Pages.*) are distinct. A minimal single-page profile still needs
+ * both. Pages.* references the page uuid in lowercase; the
+ * `Profiles/<id>/` directory is the same uuid uppercased.
+ *
+ * An older data-enabler/streamdeck-profile-generator (v2.0 format
+ * with base32-hashed folder names) predates Stream Deck.app 6.x and
+ * fails to import cleanly. We target the current on-disk shape.
  */
 
 import { execSync } from "node:child_process";
@@ -54,6 +59,7 @@ export interface ActionEntry {
   ActionID: string;
   LinkedTitle: boolean;
   Name: string;
+  Resources: null;
   Settings: Record<string, unknown>;
   State: number;
   States: Array<Record<string, unknown>>;
@@ -62,46 +68,36 @@ export interface ActionEntry {
 
 export interface ProfileManifest {
   Controllers: Array<{ Actions: Record<string, ActionEntry>; Type: "Keypad" }>;
+  Icon: "";
+  Name: "";
 }
 
 export interface TopManifest {
+  AppIdentifier: "*";
+  Device: { Model: string; UUID: string };
   Name: string;
-  Pages: { Current: string; Pages: string[] };
-  Version: "2.0";
+  Pages: { Current: string; Default: string; Pages: string[] };
+  Version: "3.0";
 }
 
 const NULL_UUID = "00000000-0000-0000-0000-000000000000";
 
-/**
- * Transforms a UUID into the 26-char base32 hash that Stream Deck
- * uses as the `Profiles/<id>/` folder name. Reverse-engineered from
- * exported profiles (see data-enabler/streamdeck-profile-generator).
- * Pure function — deterministic given the input UUID.
- */
-export function profileFolderId(uuid: string): string {
-  const hex = `${uuid.replace(/-/g, "")}000`;
-  const groups = hex.match(/.{5}/g) ?? [];
-  const base32 = groups
-    .map((s) => Number.parseInt(s, 16).toString(32).padStart(4, "0"))
-    .join("")
-    .substring(0, 26)
-    .toUpperCase()
-    .replace(/V/g, "W")
-    .replace(/U/g, "V");
-  return `${base32}Z`;
-}
+// Stream Deck MK.2 device model code. Lifted from an on-disk
+// Stream Deck.app profile attributed to a real MK.2 serial number
+// (AL11K2C74300); Elgato doesn't publish a stable model-code table.
+const MK2_MODEL = "20GAA9902";
 
 export function buildProfileManifests(
   layout: readonly SlotSpec[],
   name: string,
-  profileUuid: string,
+  outerUuid: string,
+  pageUuid: string,
 ): {
   topManifest: TopManifest;
   profileManifest: ProfileManifest;
-  profileUuid: string;
-  folderId: string;
+  outerUuid: string;
+  pageUuid: string;
 } {
-  const folderId = profileFolderId(profileUuid);
   const actions: Record<string, ActionEntry> = {};
   for (const slot of layout) {
     if (slot.col < 0 || slot.col > 4 || slot.row < 0 || slot.row > 2) {
@@ -111,6 +107,7 @@ export function buildProfileManifests(
       ActionID: NULL_UUID,
       LinkedTitle: true,
       Name: slot.name,
+      Resources: null,
       Settings: {},
       State: 0,
       States: [{ Title: slot.name }],
@@ -119,43 +116,57 @@ export function buildProfileManifests(
   }
   return {
     topManifest: {
+      AppIdentifier: "*",
+      Device: { Model: MK2_MODEL, UUID: "" },
       Name: name,
-      Pages: { Current: folderId, Pages: [folderId] },
-      Version: "2.0",
+      Pages: {
+        Current: pageUuid,
+        Default: pageUuid,
+        Pages: [pageUuid],
+      },
+      Version: "3.0",
     },
     profileManifest: {
       Controllers: [{ Actions: actions, Type: "Keypad" }],
+      Icon: "",
+      Name: "",
     },
-    profileUuid,
-    folderId,
+    outerUuid,
+    pageUuid,
   };
 }
 
 /**
- * Deterministic UUID keeps the shipped `.streamDeckProfile` byte-
+ * Deterministic UUIDs keep the shipped `.streamDeckProfile` byte-
  * identical across rebuilds so it can be committed without churn.
+ * Two distinct uuids — one for the `.sdProfile/` wrapper, one for
+ * the single page. Matches the shape SDA writes to disk.
  */
-const DEFAULT_PROFILE_UUID = "c1a5de5c-d6c9-4e40-aa5b-0123456789ab";
+const DEFAULT_OUTER_UUID = "c1a5de5c-d6c9-4e40-aa5b-0123456789ab";
+const DEFAULT_PAGE_UUID = "a2b3c4d5-e6f7-4890-abcd-ef0123456789";
 
 export function writeProfileArchive(
   outputPath: string,
   layout: readonly SlotSpec[] = DEFAULT_LAYOUT,
   profileName = "ClaudeDeck",
-  profileUuid: string = DEFAULT_PROFILE_UUID,
+  outerUuid: string = DEFAULT_OUTER_UUID,
+  pageUuid: string = DEFAULT_PAGE_UUID,
 ): void {
-  const { topManifest, profileManifest, folderId } = buildProfileManifests(
+  const { topManifest, profileManifest } = buildProfileManifests(
     layout,
     profileName,
-    profileUuid,
+    outerUuid,
+    pageUuid,
   );
   const staging = mkdtempSync(join(tmpdir(), "claudedeck-profile-"));
   try {
-    const sdProfileDir = `${profileUuid}.sdProfile`;
+    const sdProfileDir = `${outerUuid.toUpperCase()}.sdProfile`;
     const base = join(staging, sdProfileDir);
-    mkdirSync(join(base, "Profiles", folderId), { recursive: true });
+    const pageDirName = pageUuid.toUpperCase();
+    mkdirSync(join(base, "Profiles", pageDirName), { recursive: true });
     writeFileSync(join(base, "manifest.json"), JSON.stringify(topManifest));
     writeFileSync(
-      join(base, "Profiles", folderId, "manifest.json"),
+      join(base, "Profiles", pageDirName, "manifest.json"),
       JSON.stringify(profileManifest),
     );
     mkdirSync(dirname(resolve(outputPath)), { recursive: true });
