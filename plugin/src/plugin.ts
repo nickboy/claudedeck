@@ -281,17 +281,13 @@ for (const inst of permissionActions) streamDeck.actions.registerAction(inst);
 streamDeck.actions.registerAction(planUsageAction);
 streamDeck.actions.registerAction(menuAction);
 
-// Auto-switch connected MK.2 devices to our pre-arranged layout so users
-// never have to drag actions. The profile file ships inside the plugin
-// bundle; `DefaultLayout` is declared in manifest.json's Profiles array.
-streamDeck.devices.onDeviceDidConnect(async (ev) => {
-  try {
-    await streamDeck.profiles.switchToProfile(ev.device.id, "DefaultLayout");
-  } catch {
-    // User may already be on a custom profile, or device isn't a MK.2.
-    // Silently skip — respect the user's manual arrangement.
-  }
-});
+// Profile auto-switch was attempted but the .streamDeckProfile archive
+// format we produced failed Stream Deck's import step ("failed to
+// unzip profiles"). Rolled back to manual drag-and-drop — users place
+// the 7 actions onto their preferred 15-key layout once.
+//
+// Follow-up: docs/deferred.md §7 — revisit profile format, possibly
+// by exporting a real SD profile and diffing against our generator.
 
 bridge.start();
 await streamDeck.connect();

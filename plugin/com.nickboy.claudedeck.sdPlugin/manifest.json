@@ -128,12 +128,5 @@
       "com.mitchellh.ghostty"
     ]
   },
-  "Profiles": [
-    {
-      "Name": "DefaultLayout",
-      "DeviceType": 0,
-      "Readonly": false,
-      "DontAutoSwitchWhenInstalled": false
-    }
-  ]
+  "Profiles": []
 }
