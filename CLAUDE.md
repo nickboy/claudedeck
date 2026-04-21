@@ -105,13 +105,6 @@ it live in `docs/ci.md`.
    hook stdout or exit code 0/1/2) is deferred to Phase 4; see
    `docs/deferred.md` §3.
 
-## Pending cleanup
-
-- `.github/workflows/ci.yml` has `|| true` on `test-unit` and
-  `test-integration` as a Phase-0 concession. **Remove both in the
-  first Phase 1 commit that adds real tests.**
-- Add `~/.bun/bin` to `$PATH` before Phase 2 `streamdeck create`.
-
 ## Known limitations (read before diagnosing)
 
 - **Hook config is read once per Claude session.** Sessions started
