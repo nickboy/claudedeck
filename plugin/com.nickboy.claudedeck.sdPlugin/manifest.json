@@ -130,10 +130,10 @@
   },
   "Profiles": [
     {
-      "Name": "DefaultLayout",
+      "Name": "ClaudeDeck",
       "DeviceType": 0,
       "Readonly": false,
-      "DontAutoSwitchWhenInstalled": false
+      "DontAutoSwitchWhenInstalled": true
     }
   ]
 }

@@ -34,8 +34,9 @@ roundtrip:
 plugin: plugin-profile
 	bun build --target=node plugin/src/plugin.ts --outfile plugin/com.nickboy.claudedeck.sdPlugin/bin/plugin.js
 
-# Regenerate DefaultLayout.streamDeckProfile inside the .sdPlugin bundle
-# so a fresh install auto-arranges all 15 MK.2 keys (no drag-and-drop).
+# Regenerate ClaudeDeck.streamDeckProfile inside the .sdPlugin bundle
+# so a fresh install ships a pre-arranged 15-key MK.2 layout the user
+# can pick from the Stream Deck profile dropdown (no drag-and-drop).
 plugin-profile:
 	bun run plugin/scripts/generateProfile.ts
 

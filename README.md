@@ -40,12 +40,11 @@ Make sure `~/.local/bin` is on your `$PATH`.
 make plugin && make plugin-link
 ```
 
-The plugin bundles a `DefaultLayout.streamDeckProfile` that
+The plugin bundles a `ClaudeDeck.streamDeckProfile` that
 pre-arranges all 15 keys (10 × Session Slot, 3 × Permission keys,
-Plan Usage, Menu). When Stream Deck.app detects the plugin for the
-first time it offers to apply the profile; subsequent MK.2 connects
-auto-switch via the plugin's `onDeviceDidConnect` hook. No manual
-drag-and-drop.
+Plan Usage, Menu). Stream Deck.app imports it on plugin install;
+pick **ClaudeDeck** from the profile dropdown whenever you want the
+layout. No auto-switch — your own arrangements stay intact.
 
 ## Verify
 

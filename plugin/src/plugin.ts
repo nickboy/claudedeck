@@ -281,17 +281,10 @@ for (const inst of permissionActions) streamDeck.actions.registerAction(inst);
 streamDeck.actions.registerAction(planUsageAction);
 streamDeck.actions.registerAction(menuAction);
 
-// Auto-switch connected MK.2 devices to our pre-arranged layout.
-// Profile ships in the .sdPlugin bundle as
-// DefaultLayout.streamDeckProfile and is imported on plugin install
-// (declared in manifest.json's Profiles array, Version 3.0 schema).
-streamDeck.devices.onDeviceDidConnect(async (ev) => {
-  try {
-    await streamDeck.profiles.switchToProfile(ev.device.id, "DefaultLayout");
-  } catch {
-    // User may be on a custom profile; respect their arrangement.
-  }
-});
+// Profile ships in the .sdPlugin bundle as ClaudeDeck.streamDeckProfile
+// and is imported on plugin install (declared in manifest.json's
+// Profiles array). Users select it from the profile dropdown when
+// they want it — no auto-switch, so a custom layout is respected.
 
 bridge.start();
 await streamDeck.connect();
