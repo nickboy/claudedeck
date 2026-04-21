@@ -94,7 +94,7 @@ implementation itself is original.
 
 ---
 
-## 3. Blocking permission round-trip on the hook HTTP endpoint — IMPLEMENTED in Phase 4
+## 3. Blocking permission round-trip on the hook HTTP endpoint — IMPLEMENTED (gated)
 
 **What:** When `PreToolUse` POSTs to `http://127.0.0.1:9127/hooks/PreToolUse`,
 the daemon holds the HTTP response open, broadcasts
@@ -105,9 +105,23 @@ The hook script then echoes that body to its own stdout so Claude Code
 reads the decision and acts. Claude is paused until a physical key is
 pressed.
 
-**Status:** Implemented on branch `feat/phase-4-permission` — see
-`docs/plans/2026-04-19-phase-4-permission.md`. This section is kept
-for history; entries 1, 2, 4, 5, 6 below are still deferred.
+**Status:** Implemented in Phase 4 (`feat/phase-4-permission`), briefly
+reverted to fire-and-forget on 2026-04-20 when the 30 s `ask`-on-timeout
+caused spurious terminal prompts, then restored in gated form on
+`feat/permission-gate` with three behavioural guards:
+
+1. Block only when a plugin is actually subscribed (`sockets.size > 0`).
+   Hook-fires-with-no-plugin → immediate `{received:true}`, no hang.
+2. Timeout shortened from 30 s → 5 s. A missed key press costs at most
+   5 s before Claude falls through to its allow-list.
+3. Timeout body is `{received:true}` (empty), NOT
+   `{"hookSpecificOutput":{"permissionDecision":"ask"}}`. "ask" forces
+   a terminal prompt for every tool call; empty lets Claude use its
+   own rules transparently.
+
+A plugin press within the window still writes the proper
+`hookSpecificOutput` decision and gates Claude. If you need to extend
+the timeout, pass `permissionTimeoutMs` to `startServer`.
 
 **Why:** In Phase 1 there is no Stream Deck plugin connected to the
 daemon yet (plugin scaffold is Phase 2, permission keys are Phase 4).

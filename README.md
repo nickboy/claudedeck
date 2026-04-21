@@ -63,6 +63,25 @@ a message, `claudedeck status` will show `sessions >= 1`.
 > fresh `claude` session in Ghostty to see tracking work. Details in
 > [`docs/deferred.md`](docs/deferred.md) §5.
 
+## Voice dictation (Wispr Flow integration)
+
+ClaudeDeck does not ship its own speech-to-text — Wispr Flow is a
+better standalone experience for that. To trigger voice input from a
+Stream Deck key:
+
+1. In Stream Deck.app, drag the built-in **System → Hotkey** action
+   onto any free key (for example, swap out one of the 10 session
+   slots if you only ever run a handful of sessions).
+2. Click the key, open the Hotkey inspector on the right, and record
+   the Wispr Flow shortcut (default: hold `Option`).
+3. Press the key to start/stop dictation — Wispr Flow's transcript
+   drops directly into the focused app (Ghostty + Claude).
+
+This keeps ClaudeDeck's 15 keys available for session tracking +
+permissions, and lets Wispr Flow own the STT pipeline. If you don't
+use Wispr Flow, bind the same Hotkey action to macOS's built-in
+dictation shortcut instead.
+
 ## Dev workflow
 
 ```bash

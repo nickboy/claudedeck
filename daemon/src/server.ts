@@ -9,6 +9,15 @@ export interface ServerOptions {
   port: number;
   store: StateStore;
   version?: string;
+  /**
+   * How long a PreToolUse hook waits for a plugin `permission:respond`
+   * before falling back to an empty body (Claude uses its own
+   * allow-list rules, no terminal prompt). Only applies when the
+   * plugin is actually connected; with no subscribers the hook
+   * returns immediately. Default 5s — long enough for a physical key
+   * press, short enough that a missed press doesn't feel laggy.
+   */
+  permissionTimeoutMs?: number;
 }
 
 export interface DaemonServer {
@@ -72,13 +81,17 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         const sid = typeof payload.session_id === "string" ? payload.session_id : "?";
         console.log(`hook ${event} session=${sid.slice(0, 8)} subs=${sockets.size}`);
 
-        // Fire-and-forget for EVERY hook event, including PreToolUse.
-        // Matches puritysb/AgentDeck's proven design. Daemon observes
-        // and broadcasts, but never holds Claude waiting. Any permission
-        // response via Stream Deck is best-effort: if plugin responds
-        // fast enough the decision arrives via WS, otherwise Claude
-        // falls through to its own allow-list rules. Blocking hooks
-        // were the cause of spurious terminal permission prompts.
+        // Gate PreToolUse on the Stream Deck plugin — but only when
+        // it's actually connected. With zero subscribers we'd block
+        // pointlessly; with at least one, hold the hook open briefly
+        // so a physical key press can flow back as allow/deny. Timeout
+        // body is empty (no hookSpecificOutput) so Claude falls
+        // through to its allow-list rather than prompting the user in
+        // the terminal. Every other event stays fire-and-forget.
+        if (event === "PreToolUse" && sockets.size > 0) {
+          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 5_000);
+        }
+
         try {
           dispatchHook(event, payload, store);
         } catch {
@@ -145,13 +158,46 @@ function handleCommand(cmd: WsCommand, store: StateStore): void {
         `ws-cmd permission:respond sid=${cmd.sessionId.slice(0, 8)} decision=${cmd.decision} hasPending=${hasPending}`,
       );
       if (!session?.pendingPermission) return;
-      // Best-effort: plugin presses register as observed decisions but
-      // don't flow back to Claude via the (already-closed) hook
-      // response. Claude resolves permission via its own allow-list
-      // rules. See docs/deferred.md §3 for the rationale.
+      // pendingPermission.respond is the closure that writes the
+      // hookSpecificOutput body into the still-open HTTP response
+      // (see handlePreToolUse below). When Claude reads the response
+      // body, it treats it as the permission verdict for this tool
+      // call. Timing-out-but-still-respond is a no-op because the
+      // timer's finalise() set `resolved = true` first.
       session.pendingPermission.respond(cmd.decision, cmd.reason);
       store.update(cmd.sessionId, { pendingPermission: null });
       return;
     }
   }
+}
+
+async function handlePreToolUse(
+  payload: Record<string, unknown>,
+  store: StateStore,
+  timeoutMs: number,
+): Promise<Response> {
+  return new Promise<Response>((resolve) => {
+    let resolved = false;
+    const finalise = (body: Record<string, unknown>): void => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
+      resolve(Response.json(body));
+    };
+
+    // Empty body on timeout — NOT `hookSpecificOutput: {..."ask"}`.
+    // Returning "ask" would force Claude to prompt the user in the
+    // terminal for every tool call (worst UX). Empty `{received:true}`
+    // lets Claude fall through to its own allow-list, so a missed
+    // key press just means Claude resolves via its existing rules.
+    const timer = setTimeout(() => {
+      finalise({ received: true });
+    }, timeoutMs);
+
+    try {
+      dispatchHook("PreToolUse", payload, store, finalise);
+    } catch {
+      finalise({ received: true });
+    }
+  });
 }
