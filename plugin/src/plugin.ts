@@ -307,16 +307,15 @@ bridge.on("event", async (event: WsEvent) => {
       };
       if (perm.sessionId && perm.permission?.toolName) {
         pendingBySession.set(perm.sessionId, { toolName: perm.permission.toolName });
-        // Auto-focus rule: switch focus to the asking session only if
-        // the currently-focused session has no pending of its own.
-        // That keeps the common case (user working in one session,
-        // new pending arrives) one-press, while still not stealing
-        // focus from a session the user is actively deciding on.
-        const focusedHasPending = focusedSessionId ? pendingBySession.has(focusedSessionId) : false;
+        // Always auto-focus the NEWEST pending. Prior rule ("don't
+        // steal focus if focused session has its own pending") was
+        // too conservative — if session A was pending and session B
+        // arrived, Row 2 kept showing A, so B starved. Now Row 2
+        // always tracks "the thing that just asked for attention";
+        // user can press any other slot's key to navigate back to a
+        // deferred pending.
         const preFocus = focusedSessionId;
-        if (!focusedSessionId || !focusedHasPending) {
-          focusedSessionId = perm.sessionId;
-        }
+        focusedSessionId = perm.sessionId;
         plog(
           `permission:pending incoming sid=${perm.sessionId.slice(0, 8)} tool=${perm.permission.toolName} preFocus=${preFocus?.slice(0, 8) ?? "none"} postFocus=${focusedSessionId?.slice(0, 8) ?? "none"} totalPending=${pendingBySession.size}`,
         );
