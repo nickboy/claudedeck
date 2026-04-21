@@ -6,6 +6,7 @@ import { DEFAULT_LABEL, isLaunchAgentPlistOurs, writeLaunchAgentPlist } from "..
 import { formatDoctor, runDoctor } from "./doctor";
 import { runInstall } from "./install";
 import { runRoundtrip } from "./roundtrip";
+import { runTestPermission } from "./testPermission";
 
 export interface CliOptions {
   claudedeckDir: string;
@@ -49,6 +50,13 @@ Commands:
                         daemon (useful for CI). With --port, targets
                         the running daemon on that port so external
                         WS subscribers can observe the event too.
+  test-permission [--port N] [--timeout-ms N]
+                        Interactive permission test: fires a synthetic
+                        PreToolUse hook, prints 'press a key now',
+                        and waits for the Stream Deck response.
+                        No Claude Code needed. Reports exactly whether
+                        the daemon ↔ plugin ↔ key chain returned a
+                        decision. Default port 9127, timeout 300s.
   claude [args...]      Exec the real \`claude\` CLI with args passed
                         through.
   status [--port N]     GET http://127.0.0.1:<port>/health and print
@@ -92,6 +100,8 @@ export async function runCli(
       return runDoctorCommand(opts, io);
     case "test-roundtrip":
       return runRoundtripCommand(rest, io);
+    case "test-permission":
+      return runTestPermissionCommand(rest, opts, io);
     case "status":
       return runStatus(rest, opts, io);
     case "claude":
@@ -137,6 +147,26 @@ async function runInstallCommand(
     },
     io,
   );
+}
+
+async function runTestPermissionCommand(
+  args: readonly string[],
+  opts: CliOptions,
+  io: CliIO,
+): Promise<number> {
+  const portIdx = args.indexOf("--port");
+  const explicitPort = portIdx >= 0 ? Number.parseInt(args[portIdx + 1] ?? "", 10) : undefined;
+  const timeoutIdx = args.indexOf("--timeout-ms");
+  const timeoutMs = timeoutIdx >= 0 ? Number.parseInt(args[timeoutIdx + 1] ?? "", 10) : undefined;
+  if (portIdx >= 0 && (!explicitPort || Number.isNaN(explicitPort))) {
+    io.stderr("claudedeck: --port requires a numeric argument\n");
+    return 1;
+  }
+  if (timeoutIdx >= 0 && (!timeoutMs || Number.isNaN(timeoutMs))) {
+    io.stderr("claudedeck: --timeout-ms requires a numeric argument\n");
+    return 1;
+  }
+  return runTestPermission({ targetPort: explicitPort ?? opts.port ?? 9127, timeoutMs }, io);
 }
 
 async function runRoundtripCommand(args: readonly string[], io: CliIO): Promise<number> {
