@@ -124,9 +124,7 @@
   "Category": "Developer Tools",
   "CategoryIcon": "icon",
   "ApplicationsToMonitor": {
-    "mac": [
-      "com.mitchellh.ghostty"
-    ]
+    "mac": ["com.mitchellh.ghostty"]
   },
   "Profiles": [
     {
