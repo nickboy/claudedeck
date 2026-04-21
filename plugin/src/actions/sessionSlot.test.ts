@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionSnapshot, SessionState } from "../../../daemon/src/types";
-import { EMPTY_SLOT_BG, STATE_COLOURS, renderSessionSlot } from "./sessionSlot";
+import {
+  EMPTY_SLOT_BG,
+  STATE_COLOURS,
+  renderSessionSlot,
+  renderSessionSlotImage,
+} from "./sessionSlot";
 
 const makeSnap = (overrides: Partial<SessionSnapshot> = {}): SessionSnapshot => ({
   sessionId: "s1",
@@ -52,6 +57,28 @@ describe("renderSessionSlot — state → colour mapping", () => {
       expect(hex).toMatch(/^#[0-9a-f]{6}$/);
     }
     expect(EMPTY_SLOT_BG).toMatch(/^#[0-9a-f]{6}$/);
+  });
+});
+
+describe("renderSessionSlotImage — SVG data URL", () => {
+  test("returns an SVG data URL (url-encoded)", () => {
+    const url = renderSessionSlotImage({ backgroundHex: "#2f855a", dim: false });
+    expect(url.startsWith("data:image/svg+xml;utf8,")).toBe(true);
+    const decoded = decodeURIComponent(url.slice("data:image/svg+xml;utf8,".length));
+    expect(decoded).toContain('viewBox="0 0 72 72"');
+    expect(decoded).toContain('fill="#2f855a"');
+  });
+
+  test("dim (empty slot) overlays the >_ prompt glyph", () => {
+    const url = renderSessionSlotImage({ backgroundHex: EMPTY_SLOT_BG, dim: true });
+    const decoded = decodeURIComponent(url.slice("data:image/svg+xml;utf8,".length));
+    expect(decoded).toContain("&gt;_");
+  });
+
+  test("non-dim (active session) shows only the color swatch, no glyph", () => {
+    const url = renderSessionSlotImage({ backgroundHex: STATE_COLOURS.tool, dim: false });
+    const decoded = decodeURIComponent(url.slice("data:image/svg+xml;utf8,".length));
+    expect(decoded).not.toContain("&gt;_");
   });
 });
 

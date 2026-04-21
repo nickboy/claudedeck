@@ -45,7 +45,12 @@ import {
 } from "./actions/permission";
 import { renderPlaceholder } from "./actions/placeholder";
 import { cyclePlanMode, renderPlanUsage } from "./actions/planUsage";
-import { SessionSlotAction, renderSessionSlot, slotFromCoordinates } from "./actions/sessionSlot";
+import {
+  SessionSlotAction,
+  renderSessionSlot,
+  renderSessionSlotImage,
+  slotFromCoordinates,
+} from "./actions/sessionSlot";
 import { BridgeClient, type BridgeState } from "./bridgeClient";
 import { SessionSlotManager } from "./sessionSlots";
 
@@ -189,9 +194,12 @@ async function repaintSlots(): Promise<void> {
     const key = visible as { coordinates?: { column: number; row: number } };
     const slot = slotFromCoordinates(key.coordinates);
     const session = slot === undefined ? undefined : slotManager.sessionAt(slot);
-    const { title } = renderSessionSlot(session, focusedSessionId);
-    await visible.setTitle(title);
-    details.push(`[${slot}=${session ? `"${title}"` : "∅"}]`);
+    const render = renderSessionSlot(session, focusedSessionId);
+    await visible.setTitle(render.title);
+    await (visible as { setImage: (url: string) => Promise<void> }).setImage(
+      renderSessionSlotImage(render),
+    );
+    details.push(`[${slot}=${session ? `"${render.title}"` : "∅"}]`);
   }
   plog(
     `repaintSlots managerSize=${slotManager.size()} ${details.join("")} ids=${slotManager
