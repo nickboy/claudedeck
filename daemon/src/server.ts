@@ -144,6 +144,10 @@ function handleCommand(cmd: WsCommand, store: StateStore): void {
       return;
     case "permission:respond": {
       const session = store.get(cmd.sessionId);
+      const hasPending = !!session?.pendingPermission;
+      console.log(
+        `ws-cmd permission:respond sid=${cmd.sessionId.slice(0, 8)} decision=${cmd.decision} hasPending=${hasPending}`,
+      );
       if (!session?.pendingPermission) return;
       session.pendingPermission.respond(cmd.decision, cmd.reason);
       // Callback writes the hookSpecificOutput body through the HTTP

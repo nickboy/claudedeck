@@ -105,12 +105,16 @@ export function buildProfileManifests(
     }
     actions[`${slot.col},${slot.row}`] = {
       ActionID: NULL_UUID,
-      LinkedTitle: true,
+      // LinkedTitle + hardcoded States[0].Title would lock the title to
+      // the profile value and silently drop plugin.setTitle() calls on
+      // some Stream Deck.app builds. Leave states minimal so the plugin
+      // is the sole title source.
+      LinkedTitle: false,
       Name: slot.name,
       Resources: null,
       Settings: {},
       State: 0,
-      States: [{ Title: slot.name }],
+      States: [{}],
       UUID: slot.uuid,
     };
   }
