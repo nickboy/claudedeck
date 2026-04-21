@@ -202,6 +202,9 @@ const menuAction = new MenuAction();
 
 async function repaintPermissions(): Promise<void> {
   const target = currentPending();
+  plog(
+    `repaintPermissions focused=${focusedSessionId?.slice(0, 8) ?? "none"} target=${target?.sessionId.slice(0, 8) ?? "none"} tool=${target?.toolName ?? "-"} totalPending=${pendingBySession.size}`,
+  );
   for (const inst of permissionActions) {
     const { title } = renderPermissionKey(inst.kind, target);
     for (const visible of inst.actions) await visible.setTitle(title);
@@ -304,13 +307,15 @@ bridge.on("event", async (event: WsEvent) => {
       };
       if (perm.sessionId && perm.permission?.toolName) {
         pendingBySession.set(perm.sessionId, { toolName: perm.permission.toolName });
-        // Single-pending common path: if nothing else is focused,
-        // auto-focus the session that just asked for permission so
-        // the user's next key press goes to the right place.
-        // Multi-pending path: later pending events don't override an
-        // existing focus — user must explicitly press the other
-        // session's slot to switch which Row 2 key resolves.
-        if (!focusedSessionId) focusedSessionId = perm.sessionId;
+        // Auto-focus rule: switch focus to the asking session only if
+        // the currently-focused session has no pending of its own.
+        // That keeps the common case (user working in one session,
+        // new pending arrives) one-press, while still not stealing
+        // focus from a session the user is actively deciding on.
+        const focusedHasPending = focusedSessionId ? pendingBySession.has(focusedSessionId) : false;
+        if (!focusedSessionId || !focusedHasPending) {
+          focusedSessionId = perm.sessionId;
+        }
         await repaintPermissions();
         await repaintSlots();
       }

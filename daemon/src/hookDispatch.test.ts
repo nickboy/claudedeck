@@ -29,7 +29,7 @@ describe("dispatchHook", () => {
       store,
     );
     const session = store.get("s1");
-    expect(session?.state).toBe("tool");
+    expect(session?.state).toBe("permission-pending");
     expect(session?.pendingPermission?.toolName).toBe("Bash");
   });
 
@@ -92,7 +92,7 @@ describe("dispatchHook", () => {
       store,
     );
     const session = store.get("s-late2");
-    expect(session?.state).toBe("tool");
+    expect(session?.state).toBe("permission-pending");
     expect(session?.pendingPermission?.toolName).toBe("Bash");
   });
 

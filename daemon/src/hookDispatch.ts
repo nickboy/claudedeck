@@ -94,7 +94,13 @@ export function dispatchHook(
               // blocking semantics still work.
             },
       };
-      store.update(sessionId, { state: "tool", pendingPermission });
+      // `permission-pending` (red) not `tool` (amber) — a PreToolUse
+      // that's still gating the hook response is semantically "I'm
+      // asking you for permission", not "I'm executing a tool". The
+      // slot colour needs to be visually distinct so the user notices
+      // which session is waiting on them. PostToolUse transitions
+      // back to `thinking` below.
+      store.update(sessionId, { state: "permission-pending", pendingPermission });
       return;
     }
 
