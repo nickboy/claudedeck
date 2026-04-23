@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+/**
+ * PTY runner — wraps `claude` in node-pty under Node.js runtime.
+ *
+ * Why a separate CJS file instead of inlining this in claudedeck.ts:
+ * bun + node-pty is broken for real TTY allocation (verified
+ * 2026-04-23: bash in a bun-invoked PTY exits with SIGHUP and no
+ * output). Running the same code under Node works. This file is
+ * spawned by `claudedeck claude` via `node path/to/ptyRunner.cjs`
+ * with stdio:inherit, so Ghostty's TTY flows through Node into the
+ * PTY and claude sees it as a proper controlling terminal.
+ *
+ * Communication with the daemon (WS registration + keystroke
+ * injection) lives here too — we connect to ws://127.0.0.1:9127/ws,
+ * send `pty-holder:register` with cwd/pid, and write any incoming
+ * `pty-write` events into the local PTY. If the daemon is
+ * unreachable, claude still works normally (user types manually);
+ * only the Stream Deck keystroke shortcut is lost.
+ *
+ * argv layout: node ptyRunner.cjs <claudeBin> [claudeArgs...]
+ */
+
+const pty = require("node-pty");
+const { homedir } = require("node:os");
+const { appendFileSync, existsSync, mkdirSync } = require("node:fs");
+const { resolve, join, dirname } = require("node:path");
+const { WebSocket } = require("ws");
+
+const CLAUDEDECK_DIR = join(homedir(), ".claudedeck");
+try {
+  mkdirSync(CLAUDEDECK_DIR, { recursive: true });
+} catch {}
+const CLI_LOG = join(CLAUDEDECK_DIR, "cli.log");
+const clog = (msg) => {
+  try {
+    appendFileSync(CLI_LOG, `${new Date().toISOString()} [pty] ${msg}\n`);
+  } catch {}
+};
+
+const [claudeBin, ...claudeArgs] = process.argv.slice(2);
+if (!claudeBin) {
+  process.stderr.write("ptyRunner: missing claude binary path arg\n");
+  process.exit(2);
+}
+
+const cols = process.stdout.columns || 120;
+const rows = process.stdout.rows || 40;
+
+clog(
+  `spawn bin=${claudeBin} args=${JSON.stringify(
+    claudeArgs,
+  )} cwd=${process.cwd()} cols=${cols} rows=${rows} stdinTTY=${process.stdin.isTTY} stdoutTTY=${
+    process.stdout.isTTY
+  }`,
+);
+
+let proc;
+try {
+  proc = pty.spawn(claudeBin, claudeArgs, {
+    name: "xterm-256color",
+    cols,
+    rows,
+    cwd: process.cwd(),
+    env: process.env,
+    handleFlowControl: true,
+  });
+} catch (err) {
+  clog(`spawn threw: ${err?.message ? err.message : String(err)}`);
+  process.stderr.write(`ptyRunner: spawn failed: ${err?.message ? err.message : String(err)}\n`);
+  process.exit(1);
+}
+clog(`spawned pid=${proc.pid}`);
+
+// PTY stdout → user's stdout (inherited from caller → Ghostty TTY).
+let firstDataLogged = false;
+proc.onData((data) => {
+  if (!firstDataLogged) {
+    clog(`first pty data (${data.length} bytes)`);
+    firstDataLogged = true;
+  }
+  process.stdout.write(data);
+});
+
+// User keystrokes → claude PTY stdin. Raw mode so individual keys
+// (Ctrl+C, arrows, etc.) flow verbatim without line buffering.
+const stdinIsTTY = process.stdin.isTTY;
+if (stdinIsTTY) {
+  try {
+    process.stdin.setRawMode(true);
+  } catch (err) {
+    clog(`setRawMode true failed: ${err?.message}`);
+  }
+}
+process.stdin.resume();
+process.stdin.on("data", (buf) => {
+  try {
+    proc.write(buf.toString());
+  } catch {
+    // pty closed — caller already got onExit
+  }
+});
+
+// SIGWINCH → resize PTY so claude's TUI re-renders at new cols/rows.
+const onResize = () => {
+  try {
+    proc.resize(process.stdout.columns || 120, process.stdout.rows || 40);
+  } catch {
+    // pty gone — ignore
+  }
+};
+if (process.stdout.isTTY) {
+  process.stdout.on("resize", onResize);
+}
+
+// Daemon WS registration so Stream Deck permission presses can
+// translate into keystrokes on the local PTY. Best-effort — if the
+// daemon isn't running, claude still works manually.
+let daemonSocket = null;
+try {
+  daemonSocket = new WebSocket("ws://127.0.0.1:9127/ws");
+  daemonSocket.on("open", () => {
+    try {
+      daemonSocket.send(
+        JSON.stringify({
+          type: "pty-holder:register",
+          cwd: process.cwd(),
+          pid: process.pid,
+        }),
+      );
+      clog(`ws open + registered cwd=${process.cwd()} pid=${process.pid}`);
+    } catch (err) {
+      clog(`ws register send failed: ${err?.message}`);
+    }
+  });
+  daemonSocket.on("message", (raw) => {
+    try {
+      const parsed = JSON.parse(raw.toString());
+      if (parsed.type === "pty-write" && typeof parsed.data === "string") {
+        clog(`pty-write received bytes=${parsed.data.length}`);
+        proc.write(parsed.data);
+      }
+    } catch {
+      // malformed — ignore
+    }
+  });
+  daemonSocket.on("error", () => {
+    // suppress — daemon may not be up, and that's fine
+  });
+  daemonSocket.on("close", () => {
+    clog("ws closed");
+  });
+} catch (err) {
+  clog(`ws setup failed: ${err?.message}`);
+}
+
+proc.onExit(({ exitCode, signal }) => {
+  clog(`exit exitCode=${exitCode} signal=${signal} firstData=${firstDataLogged}`);
+  setTimeout(() => {
+    if (stdinIsTTY) {
+      try {
+        process.stdin.setRawMode(false);
+      } catch {}
+    }
+    process.stdin.pause();
+    process.stdin.removeAllListeners("data");
+    if (process.stdout.isTTY) process.stdout.removeListener("resize", onResize);
+    try {
+      daemonSocket?.close();
+    } catch {}
+    const code = exitCode != null ? exitCode : signal ? 128 + signal : 1;
+    process.exit(code);
+  }, 50);
+});

@@ -8,8 +8,7 @@ let base: string;
 
 beforeEach(async () => {
   store = new StateStore({ now: () => Date.now() });
-  // Short permission timeout keeps tests snappy; prod uses 5s default.
-  server = await startServer({ host: "127.0.0.1", port: 0, store, permissionTimeoutMs: 100 });
+  server = await startServer({ host: "127.0.0.1", port: 0, store });
   base = `http://127.0.0.1:${server.port}`;
 });
 
@@ -124,55 +123,25 @@ describe("daemon HTTP server — /ws", () => {
     ws.close();
   });
 
-  test("PreToolUse with a connected plugin: WS permission:respond writes hookSpecificOutput into the HTTP body", async () => {
+  test("PreToolUse is fire-and-forget: returns {received:true} immediately, no hookSpecificOutput", async () => {
+    // Under the new PTY-write model, daemon no longer holds the hook
+    // HTTP response to inject hookSpecificOutput. Claude always shows
+    // its terminal y/n prompt; the Stream Deck press sends a pty-write
+    // event to any connected pty-holder instead. HTTP response is
+    // cosmetically `{received:true}` for every event type.
     await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
       ws.addEventListener("error", reject, { once: true });
     });
-    ws.addEventListener("message", (e) => {
-      const parsed = JSON.parse(String(e.data)) as { type?: string };
-      if (parsed.type === "permission:pending") {
-        ws.send(
-          JSON.stringify({
-            type: "permission:respond",
-            sessionId: "s1",
-            decision: "allow",
-            reason: "unit test",
-          }),
-        );
-      }
-    });
+    const started = Date.now();
     const res = await postHook("PreToolUse", {
       session_id: "s1",
       tool_name: "Bash",
       tool_input: { command: "ls" },
     });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { hookSpecificOutput?: Record<string, unknown> };
-    expect(body.hookSpecificOutput).toMatchObject({
-      hookEventName: "PreToolUse",
-      permissionDecision: "allow",
-      permissionDecisionReason: "unit test",
-    });
-    ws.close();
-  });
-
-  test("PreToolUse with a connected plugin that ignores the prompt: times out with empty body", async () => {
-    await postHook("SessionStart", { session_id: "s1", cwd: "/a" });
-    // Connect a silent subscriber so sockets.size > 0 (triggers the gated
-    // path) but don't send permission:respond — force the timeout branch.
-    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
-    await new Promise<void>((resolve, reject) => {
-      ws.addEventListener("open", () => resolve(), { once: true });
-      ws.addEventListener("error", reject, { once: true });
-    });
-    const res = await postHook("PreToolUse", {
-      session_id: "s1",
-      tool_name: "Bash",
-      tool_input: {},
-    });
+    const elapsed = Date.now() - started;
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       hookSpecificOutput?: Record<string, unknown>;
@@ -180,6 +149,8 @@ describe("daemon HTTP server — /ws", () => {
     };
     expect(body.hookSpecificOutput).toBeUndefined();
     expect(body.received).toBe(true);
+    // Response lands fast — no held response, no timers.
+    expect(elapsed).toBeLessThan(200);
     ws.close();
   });
 

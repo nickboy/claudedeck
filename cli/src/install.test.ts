@@ -98,7 +98,11 @@ describe("runInstall", () => {
     expect(io.err).toContain("compile failed");
   });
 
-  test("codesign is invoked once per compiled binary (daemon + cli)", async () => {
+  test("codesign is invoked only for the daemon (cli is a shell wrapper)", async () => {
+    // CLI install writes a `bash` wrapper pointing at the source tree
+    // so node-pty (a native module) can resolve through the source
+    // node_modules — it does NOT compile the CLI into a binary. Only
+    // the daemon gets compiled + codesigned.
     const io = captureOutput();
     const signed: string[] = [];
     const code = await runInstall(
@@ -111,9 +115,8 @@ describe("runInstall", () => {
       io,
     );
     expect(code).toBe(0);
-    expect(signed).toHaveLength(2);
+    expect(signed).toHaveLength(1);
     expect(signed[0]).toContain("claudedeck-daemon");
-    expect(signed[1]).toMatch(/\/claudedeck$/);
   });
 
   test("codesign failure aborts install with non-zero exit", async () => {
