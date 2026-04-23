@@ -366,9 +366,15 @@ function connectAsPtyHolder(
  * pty.spawn tries to posix_spawnp the helper, it fails with an
  * unhelpful "posix_spawnp failed". Idempotent: only chmods if the
  * current mode lacks 0o100 (owner execute).
+ *
+ * Bun has TWO locations that may each hold a copy of spawn-helper
+ * depending on which path the dynamic import resolves through:
+ *   1. project-local: `<repo>/node_modules/.bun/node-pty@.../node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper`
+ *   2. user cache:    `~/.bun/install/cache/node-pty@1.1.0@@@1/prebuilds/darwin-arm64/spawn-helper`
+ * We fix whichever exists.
  */
 async function ensureSpawnHelperExecutable(): Promise<void> {
-  const helper = resolve(
+  const projectLocal = resolve(
     import.meta.dir ?? dirname(import.meta.path ?? "."),
     "..",
     "..",
@@ -381,10 +387,22 @@ async function ensureSpawnHelperExecutable(): Promise<void> {
     "darwin-arm64",
     "spawn-helper",
   );
-  if (!existsSync(helper)) return;
-  const current = statSync(helper).mode;
-  if ((current & 0o100) === 0) {
-    chmodSync(helper, current | 0o755);
+  const userCache = resolve(
+    homedir(),
+    ".bun",
+    "install",
+    "cache",
+    "node-pty@1.1.0@@@1",
+    "prebuilds",
+    "darwin-arm64",
+    "spawn-helper",
+  );
+  for (const helper of [projectLocal, userCache]) {
+    if (!existsSync(helper)) continue;
+    const current = statSync(helper).mode;
+    if ((current & 0o100) === 0) {
+      chmodSync(helper, current | 0o755);
+    }
   }
 }
 
@@ -428,19 +446,23 @@ async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
   const cols = process.stdout.columns ?? 120;
   const rows = process.stdout.rows ?? 40;
 
-  // Spawn via user's shell with -l -c so PATH resolution works
-  // reliably — direct posix_spawnp of "claude" fails with "posix_spawnp
-  // failed" when bun's default env doesn't include the user's bun/local
-  // bin dirs. This mirrors puritysb/AgentDeck `bridge/src/pty-manager.ts`.
-  const shell = process.env.SHELL ?? "/bin/zsh";
-  const shellArgs = ["-l", "-c", ["claude", ...args.map((a) => JSON.stringify(a))].join(" ")];
+  // Resolve claude via Bun.which so we can spawn it directly without a
+  // shell intermediary. Going through `$SHELL -l -c "claude ..."` added
+  // a layer that interacted poorly with bun's stdio handling — claude
+  // would start but its TUI never attached cleanly.
+  const claudeBin = Bun.which("claude");
+  if (!claudeBin) {
+    io.stderr("claude: command not found. Is Claude Code installed and on $PATH?\n");
+    return 1;
+  }
 
-  const proc = ptyModule.spawn(shell, shellArgs, {
+  const proc = ptyModule.spawn(claudeBin, [...args], {
     name: "xterm-256color",
     cols,
     rows,
     cwd: process.cwd(),
     env: process.env as Record<string, string>,
+    handleFlowControl: true,
   });
 
   proc.onData((data: string) => {
@@ -480,24 +502,31 @@ async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
 
   return await new Promise<number>((resolve) => {
     proc.onExit(({ exitCode, signal }) => {
-      if (stdinIsTTY) {
-        try {
-          process.stdin.setRawMode(false);
-        } catch {
-          // ignore — stdin might already be closed
+      // Drain tick: onData and onExit are both async. The final
+      // chunk of PTY output (e.g. claude's version string or the
+      // last screen frame) may still be in transit when onExit
+      // fires. Yield one tick so stdout writes land before we
+      // release stdin and tear down.
+      setTimeout(() => {
+        if (stdinIsTTY) {
+          try {
+            process.stdin.setRawMode(false);
+          } catch {
+            // ignore — stdin might already be closed
+          }
         }
-      }
-      process.stdin.pause();
-      process.stdin.removeAllListeners("data");
-      if (process.stdout.isTTY) process.stdout.removeListener("resize", onResize);
-      try {
-        daemonWs?.close();
-      } catch {
-        // already closed or never connected — ignore
-      }
-      const code = exitCode ?? (signal ? 128 + signal : 1);
-      if (code !== 0) io.stderr(`claude exited with code ${code}\n`);
-      resolve(code);
+        process.stdin.pause();
+        process.stdin.removeAllListeners("data");
+        if (process.stdout.isTTY) process.stdout.removeListener("resize", onResize);
+        try {
+          daemonWs?.close();
+        } catch {
+          // already closed or never connected — ignore
+        }
+        const code = exitCode ?? (signal ? 128 + signal : 1);
+        if (code !== 0) io.stderr(`claude exited with code ${code}\n`);
+        resolve(code);
+      }, 50);
     });
   });
 }
