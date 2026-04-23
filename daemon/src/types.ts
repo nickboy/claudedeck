@@ -66,7 +66,19 @@ export type WsEvent =
     }
   | { type: "daemon:ready"; version: string }
   | { type: "plan:update"; snapshot: PlanUsageSnapshot }
-  | { type: "plan:error"; reason: string };
+  | { type: "plan:error"; reason: string }
+  /**
+   * Daemon → PTY-holder: inject raw keystroke into the Claude PTY
+   * that a `claudedeck claude` invocation is wrapping. Sent in
+   * response to a plugin `permission:respond` command. The PTY
+   * holder writes `data` to its local PTY, which Claude sees as
+   * user keyboard input (e.g. `"1\r"` selects option 1 on Claude's
+   * y/n terminal prompt). Belt-and-suspenders alongside the
+   * existing `hookSpecificOutput` reply so it works whether Claude
+   * is still waiting on the hook or has already fallen through to
+   * a terminal prompt.
+   */
+  | { type: "pty-write"; sessionId: string; data: string };
 
 export type WsCommand =
   | { type: "session:focus"; sessionId: string }
@@ -75,6 +87,18 @@ export type WsCommand =
       sessionId: string;
       decision: PermissionDecision;
       reason?: string;
+    }
+  /**
+   * PTY-holder → daemon: announce this WS connection is a
+   * `claudedeck claude` process wrapping claude in a PTY. Daemon
+   * records cwd/pid for later routing of `pty-write` events when
+   * a plugin sends `permission:respond` and no HTTP hook is
+   * still held for that session.
+   */
+  | {
+      type: "pty-holder:register";
+      cwd: string;
+      pid: number;
     };
 
 export const MAX_SESSIONS = 10;
