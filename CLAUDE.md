@@ -147,6 +147,26 @@ it live in `docs/ci.md`.
   See `docs/deferred.md` §3 and `daemon/src/server.ts:17-27` for
   the full sizing history (5 → 20 → 60 → 300 → 590 s).
 
+- **Every PreToolUse is gated, even when Claude would auto-allow.**
+  The daemon can't see Claude's current `permissionMode`
+  (`default` / `accept-edits` / `bypassPermissions`) — it's not in
+  the hook payload. Daemon also doesn't check the user's own
+  `permissions.allow` rules. Net effect: hitting the Stream Deck
+  YES is required for **every** tool call in every mode, including
+  ones Claude would have auto-accepted. This is known UX friction;
+  see `docs/2026-04-22-gating-behavior.md` for the four proposed
+  solution options (D=cheap/hardcoded list, A=parse allowlist,
+  B=Menu-key mode toggle, C=both).
+
+- **Stream Deck unplugged (but SDA running) still blocks.** If the
+  physical MK.2 is disconnected but Stream Deck.app is still running
+  the plugin, the daemon's `sockets.size > 0` check is still true, so
+  it holds the hook for the full 590 s waiting for a press that
+  cannot arrive. Workaround: quit Stream Deck.app or
+  `streamdeck stop com.nickboy.claudedeck`. Proper fix pending
+  (plugin needs to signal the daemon on `onDeviceDidDisconnect`);
+  tracked in `docs/2026-04-22-gating-behavior.md`.
+
 ## Diagnosing permission issues
 
 When a Stream Deck key press doesn't reach Claude (tool stays blocked
