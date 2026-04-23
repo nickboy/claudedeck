@@ -1,0 +1,182 @@
+# Option X-A — phased migration plan
+
+**Goal:** End up with AgentDeck-style architecture (per-session bridge +
+monitor) where Stream Deck YES press writes `1\r` directly to Claude's
+PTY. Ship in phases so Nick gets a working end-to-end solution after
+phase 1, not after the whole migration.
+
+**Non-negotiable from Nick:** Each phase must leave the system in a
+working state. He's been blocked on this feature; plan must prioritise
+"functionality works" over architectural purity per phase.
+
+## Current baseline (post X-1)
+
+- Global daemon at `:9127` — owns hooks, state store, WS for plugin,
+  plan usage poller.
+- `claudedeck claude` wraps claude in PTY (X-1, just merged). But PTY
+  wrap is currently a no-op — nothing reads or writes keystrokes to
+  that PTY yet.
+- Stream Deck plugin talks to global daemon via WS.
+- HTTP hooks use `type: "http"` pointing to global daemon.
+- Gating: daemon holds PreToolUse response up to 590 s waiting for
+  Stream Deck press. Works except when Claude falls through to its
+  own y/n terminal prompt faster than user can react.
+
+## Target architecture (after full migration)
+
+```
+[Ghostty] user runs `claudedeck claude`
+            │
+            ├── spawns per-session bridge (new: ephemeral process, random port)
+            │     │
+            │     ├── owns the PTY running `claude`
+            │     ├── HTTP hook endpoint at its own port (temp settings file
+            │     │   makes claude POST hooks here, not to global daemon)
+            │     ├── WS endpoint for monitor to subscribe
+            │     └── writes `1\r` / `2\r` / `3\r` directly to own PTY
+            │         when receiving keystroke command
+            │
+            └── (claude process, wrapped in that bridge's PTY)
+
+[Monitor] = renamed `claudedeck-daemon` (launchd-started)
+            │
+            ├── discovers per-session bridges (registry file + mDNS later)
+            ├── plugin connects here (single WS endpoint, unchanged from today)
+            ├── aggregates state across all bridges for plugin display
+            ├── routes plugin's permission:respond to correct bridge
+            └── owns cross-session concerns: plan usage poller, etc.
+
+[Plugin] connects only to Monitor WS (no change)
+         Monitor proxies permission:respond → session bridge → PTY write
+```
+
+## Phases
+
+### Phase 1 — Per-session bridge with direct hook + PTY (SMALLEST WORKING)
+
+**Scope**:
+- `claudedeck claude` starts a per-session bridge (HTTP + WS) on a
+  random port **before** spawning claude.
+- Generates a per-session settings file with hook URL pointing at that
+  random port. Passes to claude via `--settings /tmp/xxx.json`.
+- Bridge handles PreToolUse: broadcasts `permission:pending` over
+  its WS. When plugin sends `permission:respond`, writes `1\r` /
+  `2\r` / `3\r` directly to local PTY. HTTP hook returns
+  fire-and-forget `{received:true}` immediately (no held response).
+- Plugin: connects to **both** monitor WS (existing) AND each
+  per-session bridge WS (new). Permission events come from bridge.
+- Monitor (renamed global daemon): still handles plan usage, plugin
+  convenience. Keeps existing HTTP hook endpoint for backward compat
+  with non-PTY `claude` invocations (held-response fallback).
+
+**After phase 1**:
+- `claudedeck claude` workflow: press Stream Deck YES → PTY write →
+  Claude proceeds. No terminal y/n race. **Working end-to-end.**
+- Old `claude` workflow: still works via held-response path. Nothing
+  breaks.
+
+**Effort:** ~3–4 h. This is the one that delivers the new UX.
+
+### Phase 2 — Session registry for multi-session discovery
+
+**Scope**:
+- Per-session bridge writes `{pid, port, cwd, startedAt, claudeSession}`
+  to `~/.claudedeck/sessions/<pid>.json` on startup.
+- Unlinks on exit.
+- Plugin can discover all active bridges by reading the dir + ws-
+  connecting to each.
+- Monitor watches the dir for add/remove (fs.watch) and keeps its
+  active-bridges list in sync.
+
+**After phase 2**:
+- Open 3 `claudedeck claude` sessions in Ghostty tabs → Stream Deck
+  sees all 3 → slot display matches.
+- Plugin doesn't need manual reconnect on new sessions.
+
+**Effort:** ~1–2 h. Pure add-on; doesn't disturb phase 1's working path.
+
+### Phase 3 — Monitor as plugin's single WS endpoint (aggregator)
+
+**Scope**:
+- Plugin connects only to monitor (as today).
+- Monitor proxies session events from per-session bridges to the
+  plugin's WS.
+- Monitor routes plugin's `permission:respond` to the right session
+  bridge.
+- Removes plugin's direct connection to per-session bridges (added in
+  phase 1). Simplifies plugin.
+
+**After phase 3**:
+- Plugin is architecturally clean: one WS, monitor handles routing.
+- Session bridges are opaque to plugin.
+
+**Effort:** ~2–3 h. Not urgent; phase 1 already works end-to-end.
+
+### Phase 4 — Remove the legacy held-response hook path
+
+**Scope**:
+- Remove `handlePreToolUse` held-response code from monitor.
+- If user runs plain `claude` (no bridge), hook POSTs to monitor →
+  monitor returns `{received:true}` → Claude falls through to
+  terminal prompt. Stream Deck observes but can't gate.
+- Removes a lot of code + timeout plumbing.
+
+**After phase 4**:
+- One code path. `claudedeck claude` is the only supported gating
+  workflow. Plain `claude` still works, just without Stream Deck
+  gating.
+
+**Effort:** ~1 h cleanup.
+
+### Phase 5 — Layout + docs
+
+**Scope**:
+- Reduce session slots 10 → 5 if Nick confirms
+- Optional multi-page layout with Prev/Next nav
+- README + CLAUDE.md rewrite around `claudedeck claude` workflow
+- Deprecation note for direct `claude` invocation (Stream Deck no
+  longer gates it; use for observation)
+
+**Effort:** ~1–2 h.
+
+## Risks and tradeoffs
+
+- **Phase 1 has dual code paths** (per-session bridge AND global
+  daemon held-response). For a short window the daemon HTTP hook
+  endpoint runs both modes. Acceptable — clearly separable by whether
+  the hook payload's session_id matches a registered bridge.
+
+- **Plugin connects to multiple WS in phase 1.** Adds some complexity.
+  Phase 3 cleans it up.
+
+- **Port collision** if two `claudedeck claude` instances race for the
+  same random port. Mitigate: request port 0 from `Bun.serve`, OS
+  picks a free port, bridge reports actual port assigned.
+
+- **Settings-file-per-session side effect**: `claude --settings
+  /tmp/xxx.json` overrides the user's `~/.claude/settings.local.json`
+  for that invocation. We need to carry over the user's existing
+  permissions (permissions.allow, etc.) into the generated file.
+  Solution: read ~/.claude/settings.local.json, merge our hook entries
+  (pointing at our per-session port), write to /tmp, pass to claude.
+
+- **Temp file cleanup**: delete on exit (via Node's signal handlers).
+  Stale /tmp files harmless but tidy.
+
+## What lands in this session
+
+Phase 1 only. That's the "get Nick unblocked" milestone.
+
+Phase 2–5 are separate PRs / separate sessions. Each can be picked up
+independently when the priorities allow.
+
+## Files phase 1 will touch
+
+- `cli/src/claudedeck.ts` — `runClaude` gets bridge spawn + settings file
+- `cli/src/sessionBridge.ts` (NEW) — per-session HTTP + WS server
+- `cli/src/sessionSettingsFile.ts` (NEW) — writes temp per-session settings
+- `plugin/src/plugin.ts` — multi-WS connection logic
+- `plugin/src/bridgeClient.ts` — possibly generalise to handle multiple targets
+
+Monitor (daemon) changes **minimal in phase 1** — it keeps existing HTTP
+hook behaviour for backward compat. Phase 3 is when it gets real changes.
