@@ -5,5 +5,8 @@
   "type": "module",
   "bin": {
     "claudedeck": "src/claudedeck.ts"
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0"
   }
 }

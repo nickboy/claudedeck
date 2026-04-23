@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { installHooks, uninstallHooks } from "../../hooks/install";
@@ -287,15 +287,131 @@ async function runStatus(args: readonly string[], opts: CliOptions, io: CliIO): 
   }
 }
 
+/**
+ * Restore the execute bit on node-pty's spawn-helper binary if it
+ * lost it during install. Bun 1.3's installer has a bug where
+ * prebuilt binaries arrive without executable permission bits; when
+ * pty.spawn tries to posix_spawnp the helper, it fails with an
+ * unhelpful "posix_spawnp failed". Idempotent: only chmods if the
+ * current mode lacks 0o100 (owner execute).
+ */
+async function ensureSpawnHelperExecutable(): Promise<void> {
+  const helper = resolve(
+    import.meta.dir ?? dirname(import.meta.path ?? "."),
+    "..",
+    "..",
+    "node_modules",
+    ".bun",
+    "node-pty@1.1.0",
+    "node_modules",
+    "node-pty",
+    "prebuilds",
+    "darwin-arm64",
+    "spawn-helper",
+  );
+  if (!existsSync(helper)) return;
+  const current = statSync(helper).mode;
+  if ((current & 0o100) === 0) {
+    chmodSync(helper, current | 0o755);
+  }
+}
+
+/**
+ * Spawn `claude` inside a pseudoterminal so the daemon can inject
+ * keystrokes later (Stream Deck YES press → write `1\r` to Claude's
+ * stdin, just like the user typed it). This mirrors AgentDeck's
+ * PTY-adapter pattern (`bridge/src/pty-manager.ts`) and is the
+ * foundation for later X-2/X-3 WS-registration + keystroke routing.
+ *
+ * Without PTY wrap, Bun.spawn's inherited stdio means Claude's TUI
+ * works but its stdin is tied to the user's TTY — there's no file
+ * descriptor the daemon can write to. With PTY wrap, the daemon
+ * (via the CLI process acting as a proxy) can write into Claude's
+ * stdin programmatically on Stream Deck key press.
+ *
+ * `node-pty` is loaded via dynamic import so environments that
+ * don't need PTY (tests, lint, Linux CI) don't require the native
+ * binary to resolve. Installed as a regular dep in
+ * `cli/package.json`; on macOS the prebuilt binary ships with the
+ * package and no compile step is needed.
+ */
 async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
-  const proc = Bun.spawn(["claude", ...args], {
-    stdout: "inherit",
-    stderr: "inherit",
-    stdin: "inherit",
+  let ptyModule: typeof import("node-pty");
+  try {
+    ptyModule = await import("node-pty");
+  } catch {
+    io.stderr("node-pty is not installed. Install it with: bun add node-pty (in cli workspace).\n");
+    return 1;
+  }
+  // Bun's installer occasionally drops the execute bit on node-pty's
+  // prebuilt spawn-helper; without it, pty.spawn fails with an opaque
+  // "posix_spawnp failed". Cheap to verify + restore — do it unconditionally
+  // before the first spawn. Idempotent.
+  try {
+    await ensureSpawnHelperExecutable();
+  } catch {
+    // best-effort; pty.spawn will surface the real error if still broken
+  }
+
+  const cols = process.stdout.columns ?? 120;
+  const rows = process.stdout.rows ?? 40;
+
+  // Spawn via user's shell with -l -c so PATH resolution works
+  // reliably — direct posix_spawnp of "claude" fails with "posix_spawnp
+  // failed" when bun's default env doesn't include the user's bun/local
+  // bin dirs. This mirrors puritysb/AgentDeck `bridge/src/pty-manager.ts`.
+  const shell = process.env.SHELL ?? "/bin/zsh";
+  const shellArgs = ["-l", "-c", ["claude", ...args.map((a) => JSON.stringify(a))].join(" ")];
+
+  const proc = ptyModule.spawn(shell, shellArgs, {
+    name: "xterm-256color",
+    cols,
+    rows,
+    cwd: process.cwd(),
+    env: process.env as Record<string, string>,
   });
-  const code = await proc.exited;
-  if (code !== 0) io.stderr(`claude exited with code ${code}\n`);
-  return code;
+
+  proc.onData((data: string) => {
+    process.stdout.write(data);
+  });
+
+  // User keystrokes → Claude's PTY stdin. `process.stdin` must be
+  // in raw mode so individual keys (including Ctrl+C) reach Claude
+  // verbatim; otherwise the terminal driver would line-buffer and
+  // intercept common control chars.
+  const stdinIsTTY = process.stdin.isTTY;
+  if (stdinIsTTY) process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdin.on("data", (buf: Buffer) => {
+    proc.write(buf.toString());
+  });
+
+  // Terminal resize → resize the PTY so Claude's TUI rerenders at
+  // the correct dimensions.
+  const onResize = (): void => {
+    proc.resize(process.stdout.columns ?? 120, process.stdout.rows ?? 40);
+  };
+  if (process.stdout.isTTY) {
+    process.stdout.on("resize", onResize);
+  }
+
+  return await new Promise<number>((resolve) => {
+    proc.onExit(({ exitCode, signal }) => {
+      if (stdinIsTTY) {
+        try {
+          process.stdin.setRawMode(false);
+        } catch {
+          // ignore — stdin might already be closed
+        }
+      }
+      process.stdin.pause();
+      process.stdin.removeAllListeners("data");
+      if (process.stdout.isTTY) process.stdout.removeListener("resize", onResize);
+      const code = exitCode ?? (signal ? 128 + signal : 1);
+      if (code !== 0) io.stderr(`claude exited with code ${code}\n`);
+      resolve(code);
+    });
+  });
 }
 
 async function runLogs(opts: CliOptions, io: CliIO): Promise<number> {
