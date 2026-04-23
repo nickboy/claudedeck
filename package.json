@@ -12,5 +12,8 @@
     "test": "bun test"
   },
   "type": "module",
-  "workspaces": ["daemon", "plugin", "cli", "hooks"]
+  "workspaces": ["daemon", "plugin", "cli", "hooks"],
+  "dependencies": {
+    "node-pty": "^1.1.0"
+  }
 }

@@ -87,18 +87,26 @@ export async function runInstall(opts: InstallOptions, io: CliIO): Promise<numbe
     return 1;
   }
 
-  io.stdout(`compiling cli → ${cliBin}\n`);
-  const cliCode = await compile(join(opts.repoRoot, "cli", "src", "claudedeck.ts"), cliBin);
-  if (cliCode !== 0) {
-    io.stderr(`cli compile failed with exit code ${cliCode}\n`);
-    return 1;
-  }
-  ensureExecutable(cliBin);
-  const cliSignCode = await codesign(cliBin);
-  if (cliSignCode !== 0) {
-    io.stderr(`codesign cli failed with exit code ${cliSignCode}\n`);
-    return 1;
-  }
+  // CLI is NOT compiled to a single binary — it's a small shell
+  // wrapper that invokes `bun run cli/src/claudedeck.ts` against the
+  // source tree. Why not compile like the daemon:
+  //
+  //   `claudedeck claude` spawns claude inside node-pty. Node-pty is a
+  //   native module with a prebuilt `.node` binding + `spawn-helper`
+  //   executable. `bun build --compile` bundles JS but cannot embed
+  //   native binaries. A compiled CLI would fail at runtime with
+  //   "node-pty is not installed" because the dynamic import(\"node-pty\")
+  //   can't resolve outside the source tree's node_modules.
+  //
+  //   The shell wrapper keeps the source tree + node_modules reachable
+  //   (bun resolves node-pty normally) while still giving users a
+  //   `claudedeck` command on $PATH. The daemon stays compiled because
+  //   launchd needs a single binary path and the daemon has no native
+  //   deps.
+  io.stdout(`writing cli wrapper → ${cliBin}\n`);
+  const sourcePath = join(opts.repoRoot, "cli", "src", "claudedeck.ts");
+  const wrapper = `#!/bin/bash\nexec bun run "${sourcePath}" "$@"\n`;
+  writeFileSync(cliBin, wrapper, { mode: 0o755 });
 
   // Emulate runSetup without going back through runCli, so we can inject
   // the same binary path and launchctl function.
