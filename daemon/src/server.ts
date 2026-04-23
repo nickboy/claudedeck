@@ -9,23 +9,6 @@ export interface ServerOptions {
   port: number;
   store: StateStore;
   version?: string;
-  /**
-   * How long a PreToolUse hook waits for a plugin `permission:respond`
-   * before falling back to an empty body. Only applies when the
-   * plugin is actually connected; with no subscribers the hook
-   * returns immediately.
-   *
-   * Default 590s — 10s under Claude Code's own 600s hook timeout
-   * (verified on 2026-04-21 at code.claude.com/docs/en/hooks-guide).
-   * That buys the user the FULL window Claude itself would wait,
-   * so a physical key press within 10 minutes always reaches Claude
-   * before Claude falls through to its own terminal permission
-   * prompt. Earlier iterations (5 / 20 / 60 / 300s) had user's
-   * presses landing after OUR timeout but while Claude was still
-   * waiting — late presses cleared plugin state but couldn't undo
-   * Claude's fall-through.
-   */
-  permissionTimeoutMs?: number;
 }
 
 export interface DaemonServer {
@@ -96,17 +79,17 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         const sid = typeof payload.session_id === "string" ? payload.session_id : "?";
         console.log(`hook ${event} session=${sid.slice(0, 8)} subs=${sockets.size}`);
 
-        // Gate PreToolUse on the Stream Deck plugin — but only when
-        // it's actually connected. With zero subscribers we'd block
-        // pointlessly; with at least one, hold the hook open briefly
-        // so a physical key press can flow back as allow/deny. Timeout
-        // body is empty (no hookSpecificOutput) so Claude falls
-        // through to its allow-list rather than prompting the user in
-        // the terminal. Every other event stays fire-and-forget.
-        if (event === "PreToolUse" && sockets.size > 0) {
-          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 590_000);
-        }
-
+        // All hooks fire-and-forget. Previously PreToolUse was held
+        // up to 590s so hookSpecificOutput could gate Claude — but
+        // that path conflicted with the new PTY keystroke injection
+        // (Claude would receive BOTH the hook decision AND the `1\r`
+        // keystroke, treating the keystroke as the next user message).
+        //
+        // New model: hook is observational only. Claude always shows
+        // its y/n prompt for non-allowlisted tools, and the Stream
+        // Deck press translates to a PTY write (handled when
+        // permission:respond arrives via WS). One code path, no
+        // race, Claude behaves identically to a human pressing 1/3.
         try {
           dispatchHook(event, payload, store);
         } catch {
@@ -294,62 +277,16 @@ function handleCommand(cmd: WsCommand, store: StateStore): void {
         `ws-cmd permission:respond sid=${cmd.sessionId.slice(0, 8)} decision=${cmd.decision} hasPending=${hasPending}`,
       );
       if (!session?.pendingPermission) return;
-      // pendingPermission.respond is the closure that writes the
-      // hookSpecificOutput body into the still-open HTTP response
-      // (see handlePreToolUse below). When Claude reads the response
-      // body, it treats it as the permission verdict for this tool
-      // call. Timing-out-but-still-respond is a no-op because the
-      // timer's finalise() set `resolved = true` first.
+      // Kept for state-clearing side effect and so any legacy
+      // callers tracking hasPending get notified. The respond
+      // closure is a no-op under the new model (we don't hold HTTP
+      // responses anymore — PreToolUse is fire-and-forget).
       session.pendingPermission.respond(cmd.decision, cmd.reason);
-      // Reset state to "thinking" regardless of decision. If Claude
-      // goes on to run the tool (allow), PostToolUse will overwrite
-      // this — idempotent. If Claude denies, state should revert
-      // from the red "permission-pending" swatch rather than stay
-      // stuck red until the next prompt.
+      // Reset state to "thinking" — if Claude actually runs the tool,
+      // PostToolUse will overwrite. Needed so the slot doesn't stay
+      // red indefinitely (slot color reads from session.state).
       store.update(cmd.sessionId, { pendingPermission: null, state: "thinking" });
       return;
     }
   }
-}
-
-async function handlePreToolUse(
-  payload: Record<string, unknown>,
-  store: StateStore,
-  timeoutMs: number,
-): Promise<Response> {
-  return new Promise<Response>((resolve) => {
-    let resolved = false;
-    const sessionId = typeof payload.session_id === "string" ? payload.session_id : undefined;
-    const finalise = (body: Record<string, unknown>): void => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timer);
-      resolve(Response.json(body));
-    };
-
-    // Empty body on timeout — NOT `hookSpecificOutput: {..."ask"}`.
-    // Returning "ask" would force Claude to prompt the user in the
-    // terminal for every tool call (worst UX). Empty `{received:true}`
-    // lets Claude fall through to its own allow-list, so a missed
-    // key press just means Claude resolves via its existing rules.
-    //
-    // Clear BOTH pendingPermission AND state. Without resetting state
-    // back to "thinking", the session stays red on the Stream Deck
-    // long after the permission expired, because slot color reads
-    // from session.state, not pendingPermission. "thinking" is the
-    // safe fallback: if Claude then allows via its allowlist and
-    // runs the tool, PostToolUse re-sets state appropriately.
-    const timer = setTimeout(() => {
-      finalise({ received: true });
-      if (sessionId && store.get(sessionId)?.pendingPermission) {
-        store.update(sessionId, { pendingPermission: null, state: "thinking" });
-      }
-    }, timeoutMs);
-
-    try {
-      dispatchHook("PreToolUse", payload, store, finalise);
-    } catch {
-      finalise({ received: true });
-    }
-  });
 }
