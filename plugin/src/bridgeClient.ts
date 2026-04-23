@@ -86,13 +86,29 @@ export class BridgeClient extends EventEmitter {
     this.setState("disconnected");
   }
 
-  send(cmd: WsCommand): void {
+  /**
+   * Serialise and send a command to the daemon.
+   *
+   * @returns `true` when the command went out on the live socket
+   * immediately, `false` when the bridge was disconnected and the
+   * command was queued for the next reconnect.
+   *
+   * Callers that need user-facing feedback (e.g. the Stream Deck
+   * permission keys) MUST branch on this: `true` → show success;
+   * `false` → show failure / don't fake a confirmation. Previously
+   * this returned void and queued silently, which let the plugin
+   * flash the Stream Deck's "ok" checkmark for presses that never
+   * reached the daemon (see `docs/2026-04-21-yes-button-bug.md`
+   * Suspect A).
+   */
+  send(cmd: WsCommand): boolean {
     const serialised = JSON.stringify(cmd);
     if (this.state === "connected" && this.socket) {
       this.socket.send(serialised);
-    } else {
-      this.outbound.push(serialised);
+      return true;
     }
+    this.outbound.push(serialised);
+    return false;
   }
 
   private connect(): void {

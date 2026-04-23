@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 /**
- * Marker string embedded in every hook command ClaudeDeck writes. Used to
- * recognise our entries when re-installing or uninstalling so we never
- * touch hooks belonging to the user or other tools.
+ * Historical marker string used when ClaudeDeck wrote `type: "command"`
+ * hook entries wrapping a curl invocation. Still recognised by the
+ * uninstall path so migrations from older installs clean up properly.
  */
 export const CLAUDEDECK_HOOK_TAG = "# claudedeck-hook";
 
@@ -20,14 +20,33 @@ export const HOOK_EVENTS = [
 
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 
+/**
+ * Shape of Claude Code's native HTTP hook type. Claude POSTs the
+ * same JSON body that a command hook would receive on stdin, and
+ * honours the response body the same way. Lets us lean on Claude's
+ * own hook timeout (600 s default) and skips the curl subprocess
+ * lifecycle entirely — no more "subs=0 during plugin restart"
+ * fire-and-forget race, no more `|| true` swallow, no more
+ * stdout-vs-stderr worries.
+ */
+interface ClaudeHookHttp {
+  type: "http";
+  url: string;
+  /** Seconds. Optional per Claude Code docs; default is 600. */
+  timeout?: number;
+}
+
+/** Legacy shape — kept so the uninstall path can still clean up old installs. */
 interface ClaudeHookCommand {
   type: "command";
   command: string;
 }
 
+type ClaudeHookDefinition = ClaudeHookHttp | ClaudeHookCommand;
+
 interface ClaudeHookEntry {
   matcher: string;
-  hooks: ClaudeHookCommand[];
+  hooks: ClaudeHookDefinition[];
 }
 
 interface ClaudeSettings {
@@ -45,15 +64,12 @@ export interface UninstallOptions {
   settingsPath: string;
 }
 
-export function buildClaudedeckHookEntry(event: HookEvent, port: number): ClaudeHookCommand {
-  const url = `http://127.0.0.1:${port}/hooks/${event}`;
-  // stdout MUST flow through: for PreToolUse the daemon returns a
-  // hookSpecificOutput JSON body that Claude Code reads and acts on.
-  // Non-PreToolUse events return {received:true} which has no
-  // hookSpecificOutput and is therefore ignored by Claude — safe to
-  // emit for every event.
-  const command = `curl -sf -X POST ${url} -H 'Content-Type: application/json' -d @- 2>/dev/null || true ${CLAUDEDECK_HOOK_TAG}`;
-  return { type: "command", command };
+export function buildClaudedeckHookEntry(event: HookEvent, port: number): ClaudeHookHttp {
+  return {
+    type: "http",
+    url: `http://127.0.0.1:${port}/hooks/${event}`,
+    timeout: 600,
+  };
 }
 
 function readSettings(path: string): ClaudeSettings {
@@ -71,15 +87,32 @@ function writeSettings(path: string, data: ClaudeSettings): void {
   writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`);
 }
 
-function isOurCommand(cmd: ClaudeHookCommand): boolean {
-  return cmd.command.includes(CLAUDEDECK_HOOK_TAG);
+/**
+ * Identify hooks we wrote, regardless of which format. We need to
+ * recognise both the new http entries and any legacy command entries
+ * so `install` replaces them cleanly and `uninstall` doesn't leave
+ * stale config from a previous version.
+ *
+ * - http entries: URL starts with `http://127.0.0.1:` AND ends with
+ *   `/hooks/<event>` — this guards against matching a user's own
+ *   HTTP hook pointing somewhere else.
+ * - command entries: contain the CLAUDEDECK_HOOK_TAG marker string.
+ */
+function isOurHook(hook: ClaudeHookDefinition, event: HookEvent): boolean {
+  if (hook.type === "http") {
+    return hook.url.startsWith("http://127.0.0.1:") && hook.url.endsWith(`/hooks/${event}`);
+  }
+  if (hook.type === "command") {
+    return hook.command.includes(CLAUDEDECK_HOOK_TAG);
+  }
+  return false;
 }
 
-function stripOurCommands(entries: ClaudeHookEntry[]): ClaudeHookEntry[] {
+function stripOurHooks(entries: ClaudeHookEntry[], event: HookEvent): ClaudeHookEntry[] {
   return entries
     .map((entry) => ({
       ...entry,
-      hooks: entry.hooks.filter((h) => !isOurCommand(h)),
+      hooks: entry.hooks.filter((h) => !isOurHook(h, event)),
     }))
     .filter((entry) => entry.hooks.length > 0);
 }
@@ -90,7 +123,7 @@ export function installHooks(opts: InstallOptions): void {
 
   for (const event of HOOK_EVENTS) {
     const existing = hooks[event] ?? [];
-    const withoutOurs = stripOurCommands(existing);
+    const withoutOurs = stripOurHooks(existing, event);
     const ourEntry: ClaudeHookEntry = {
       matcher: "",
       hooks: [buildClaudedeckHookEntry(event, opts.port)],
@@ -110,7 +143,7 @@ export function uninstallHooks(opts: UninstallOptions): void {
   for (const event of Object.keys(hooks)) {
     const entries = hooks[event];
     if (!entries) continue;
-    const cleaned = stripOurCommands(entries);
+    const cleaned = stripOurHooks(entries, event as HookEvent);
     if (cleaned.length === 0) {
       delete hooks[event];
     } else {

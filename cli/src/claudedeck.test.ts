@@ -85,13 +85,21 @@ describe("claudedeck setup", () => {
     expect(existsSync(join(claudedeckDir, "config.toml"))).toBe(true);
 
     const settings = JSON.parse(readFileSync(claudeSettingsPath, "utf8")) as {
-      hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+      hooks: Record<string, Array<{ hooks: Array<{ type: string; url?: string }> }>>;
     };
-    const allHookCommands = Object.values(settings.hooks)
-      .flat()
-      .flatMap((e) => e.hooks)
-      .map((h) => h.command);
-    expect(allHookCommands.some((c) => c.includes(CLAUDEDECK_HOOK_TAG))).toBe(true);
+    const allHooks = Object.entries(settings.hooks).flatMap(([event, entries]) =>
+      entries.flatMap((e) => e.hooks.map((h) => ({ event, hook: h }))),
+    );
+    // At least one injected hook should be a type:http entry pointing
+    // at our daemon for each event.
+    expect(
+      allHooks.some(
+        ({ event, hook }) =>
+          hook.type === "http" &&
+          hook.url?.startsWith("http://127.0.0.1:") &&
+          hook.url?.endsWith(`/hooks/${event}`),
+      ),
+    ).toBe(true);
 
     const plistPath = join(launchAgentsDir, `${DEFAULT_LABEL}.plist`);
     expect(existsSync(plistPath)).toBe(true);
@@ -105,12 +113,17 @@ describe("claudedeck setup", () => {
     await runCli(["setup"], baseOpts(), io);
     await runCli(["setup"], baseOpts(), io);
     const settings = JSON.parse(readFileSync(claudeSettingsPath, "utf8")) as {
-      hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+      hooks: Record<string, Array<{ hooks: Array<{ type: string; url?: string }> }>>;
     };
     for (const event of Object.keys(settings.hooks)) {
       const ours = settings.hooks[event]
         ?.flatMap((e) => e.hooks)
-        .filter((h) => h.command.includes(CLAUDEDECK_HOOK_TAG));
+        .filter(
+          (h) =>
+            h.type === "http" &&
+            h.url?.startsWith("http://127.0.0.1:") &&
+            h.url?.endsWith(`/hooks/${event}`),
+        );
       expect(ours?.length).toBe(1);
     }
   });

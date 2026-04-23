@@ -85,6 +85,17 @@ export async function runTestPermission(opts: TestPermissionOptions, io: CliIO):
     received?: boolean;
   };
 
+  // Clean up the synthetic session so repeated test-permission runs
+  // don't leak "test-perm-..." rows in the daemon state, pushing real
+  // sessions out of slots 0-9. Fire-and-forget.
+  fetch(`http://127.0.0.1:${port}/hooks/SessionEnd`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sid }),
+  }).catch(() => {
+    // non-fatal — leaks one row if daemon is unreachable here
+  });
+
   io.stdout(`  Response in ${elapsedMs}ms (HTTP ${response.status})\n\n`);
 
   const decision = body.hookSpecificOutput?.permissionDecision;
