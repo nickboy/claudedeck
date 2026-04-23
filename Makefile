@@ -1,4 +1,4 @@
-.PHONY: install uninstall dev test doctor roundtrip format typecheck lint plugin plugin-link plugin-restart
+.PHONY: install uninstall dev test doctor roundtrip format typecheck lint ci plugin plugin-link plugin-restart
 
 install:
 	./install.sh
@@ -23,6 +23,14 @@ lint:
 
 format:
 	bunx @biomejs/biome check --write .
+
+# Runs the same four checks CI does (install / typecheck / lint / test
+# — skips build since we cross-compile locally via `make release`).
+# Pre-push this before opening a PR so CI is a paranoia check, not a
+# discovery mechanism. Each push triggers a full CI run (6 jobs) and
+# those minutes are billed, so catching problems locally is cheaper.
+ci: typecheck lint test
+	@echo "\n✅ local CI gate green — safe to push"
 
 doctor:
 	bun run cli/src/claudedeck.ts doctor
