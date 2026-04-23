@@ -5,11 +5,33 @@ name: CI
 # Linux, and `hooks/launchd.test.ts`'s `plutil -lint` check self-
 # skips on non-Darwin via `test.skipIf(process.platform !== 'darwin')`.
 # Codesigning happens at local install time, not in CI.
+#
+# Cost controls (added 2026-04-22):
+#
+# 1. `concurrency` cancels outdated runs on rapid pushes.
+# 2. `on.push.branches: [main]` + `on.pull_request.branches: [main]`
+#    de-dupes feature-branch commits (previously fired BOTH push and
+#    pull_request events for each PR push).
+# 3. `actions/cache` on node_modules + Bun's install cache, keyed on
+#    bun.lock contents. First run still does full install; subsequent
+#    runs skip the download/decompress phase.
+# 4. `[skip ci]` in the commit message subject skips the whole
+#    workflow — GH Actions honours it natively. Use for pure-doc
+#    or README-typo commits where branch protection isn't a concern.
+#
+# NOT changed: job names. Branch protection requires the six jobs
+# by name (install/typecheck/lint/test-unit/test-integration/build).
+# Consolidating jobs would require updating protection via `gh api`.
 
 on:
   push:
+    branches: [main]
   pull_request:
     branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   install:
@@ -19,6 +41,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
 
   typecheck:
@@ -29,6 +59,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
 
@@ -40,6 +78,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun run lint
 
@@ -51,6 +97,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun test --coverage
 
@@ -62,6 +116,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun test daemon/test/integration
 
@@ -76,6 +138,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun build --compile --target=bun-darwin-arm64 daemon/src/index.ts --outfile dist/claudedeck-daemon
       - uses: actions/upload-artifact@v4
