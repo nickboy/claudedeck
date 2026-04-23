@@ -1,7 +1,7 @@
 import type { ServerWebSocket } from "bun";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
-import type { WsCommand, WsEvent } from "./types";
+import type { PermissionDecision, WsCommand, WsEvent } from "./types";
 
 export interface ServerOptions {
   host: string;
@@ -47,6 +47,13 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const { store } = opts;
   const version = opts.version ?? "0.0.0";
   const sockets = new Set<ServerWebSocket<WsData>>();
+  // Per-session PTY-holder registry. Populated when a `claudedeck
+  // claude` process sends `pty-holder:register` over its WS. Keyed by
+  // the ServerWebSocket so we can clean up on disconnect. Used to
+  // find a matching holder when a plugin `permission:respond` arrives
+  // so we can ALSO fire a `pty-write` into the local Claude PTY
+  // (belt-and-suspenders alongside the hookSpecificOutput response).
+  const ptyHolders = new Map<ServerWebSocket<WsData>, { cwd: string; pid: number }>();
   let nextWsId = 1;
 
   const broadcast = (event: WsEvent): void => {
@@ -143,17 +150,40 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         }
       },
       message(ws, message) {
-        void ws; // referenced for handler contract
         let cmd: WsCommand;
         try {
           cmd = JSON.parse(typeof message === "string" ? message : message.toString()) as WsCommand;
         } catch {
           return;
         }
+
+        // PTY-holder registration: a `claudedeck claude` process
+        // announcing it wraps claude in a PTY for this cwd/pid.
+        if (cmd.type === "pty-holder:register") {
+          ptyHolders.set(ws, { cwd: cmd.cwd, pid: cmd.pid });
+          console.log(`ws-cmd pty-holder:register id=${ws.data.id} cwd=${cmd.cwd} pid=${cmd.pid}`);
+          return;
+        }
+
+        // Plugin permission:respond — run existing logic (writes the
+        // hookSpecificOutput body to the held HTTP response), THEN
+        // additionally route a `pty-write` to any PTY holder whose
+        // cwd matches the target session's cwd. The two paths race;
+        // whichever Claude acts on first wins. If Claude's still
+        // waiting on the hook, the hookSpecificOutput wins. If
+        // Claude already fell through to a terminal y/n prompt, the
+        // pty-write wins (Claude receives "1\r" as user keystroke).
+        if (cmd.type === "permission:respond") {
+          handleCommand(cmd, store);
+          routePtyWrite(cmd, store, ptyHolders);
+          return;
+        }
+
         handleCommand(cmd, store);
       },
       close(ws) {
         sockets.delete(ws);
+        ptyHolders.delete(ws);
         console.log(`ws close id=${ws.data.id} (${sockets.size} remaining)`);
       },
     },
@@ -173,6 +203,83 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
       }),
     broadcast,
   };
+}
+
+/**
+ * Map a plugin permission decision to the keystroke Claude's
+ * terminal prompt expects. Claude's PreToolUse prompt is:
+ *
+ *   > 1. Yes
+ *     2. Yes, allow <tool> from this project
+ *     3. No
+ *
+ * - allow → "1" (select Yes, proceed once)
+ * - deny  → "3" (select No, block)
+ * - ask   → no write (let Claude handle the prompt normally)
+ *
+ * Phase 1 limitation: ALWAYS (plugin key 13) currently arrives here
+ * as decision="allow" too, same as YES. Both write "1\r" — works
+ * but doesn't get Claude to add the tool to its allow-list for
+ * future calls. Phase 2 will add a separate decision kind so
+ * ALWAYS can write "2\r".
+ */
+function decisionToKeystroke(decision: PermissionDecision): string | null {
+  switch (decision) {
+    case "allow":
+      return "1\r";
+    case "deny":
+      return "3\r";
+    case "ask":
+      return null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Belt-and-suspenders: when a plugin permission:respond arrives,
+ * find a matching PTY holder for the target session and forward the
+ * keystroke. The daemon's hookSpecificOutput path already handles
+ * the "Claude still waiting on hook" case; this path handles the
+ * "Claude already fell through to terminal y/n" case. Exactly one of
+ * them is Claude's actual input path at any given moment, but we
+ * can't reliably detect which — so we fire both.
+ *
+ * Matching by cwd: bridge registration carries the cwd it was
+ * started in. Hook payload also carries cwd. If multiple PTY
+ * holders match (two `claudedeck claude` in the same folder),
+ * send to all — unlikely to be a real scenario and "all get
+ * the same keystroke" is harmless in practice.
+ */
+function routePtyWrite(
+  cmd: { sessionId: string; decision: PermissionDecision },
+  store: StateStore,
+  ptyHolders: Map<ServerWebSocket<WsData>, { cwd: string; pid: number }>,
+): void {
+  const data = decisionToKeystroke(cmd.decision);
+  if (!data) return;
+
+  const session = store.get(cmd.sessionId);
+  if (!session) return;
+  const targetCwd = session.cwd;
+  if (!targetCwd) return;
+
+  let sent = 0;
+  for (const [ws, meta] of ptyHolders.entries()) {
+    if (meta.cwd !== targetCwd) continue;
+    const event: WsEvent = { type: "pty-write", sessionId: cmd.sessionId, data };
+    try {
+      ws.send(JSON.stringify(event));
+      sent++;
+    } catch {
+      // holder disconnected mid-send; cleanup handled by close handler
+    }
+  }
+  if (sent > 0) {
+    console.log(
+      `pty-write sid=${cmd.sessionId.slice(0, 8)} decision=${cmd.decision} holders=${sent} cwd=${targetCwd}`,
+    );
+  }
 }
 
 function handleCommand(cmd: WsCommand, store: StateStore): void {

@@ -287,6 +287,78 @@ async function runStatus(args: readonly string[], opts: CliOptions, io: CliIO): 
   }
 }
 
+/** Local alias for node-pty's pty handle — just the bits we need. */
+type Pty = { write: (data: string) => void };
+
+/**
+ * Open a WebSocket to the daemon, register this process as a PTY
+ * holder, and forward any `pty-write` events from the daemon into
+ * the local PTY. Returns a handle with `close()` so the caller can
+ * release the connection on claude exit.
+ *
+ * Design note: this is the CLI side of the belt-and-suspenders
+ * permission path. Daemon continues to handle PreToolUse hooks as
+ * before (held HTTP response → hookSpecificOutput on plugin press).
+ * The NEW path runs in parallel: on permission:respond, daemon
+ * also looks up a PTY holder whose cwd matches the target session
+ * and fires a `pty-write` WS event with the keystroke. This CLI
+ * process receives it here and writes to the local PTY, which
+ * Claude sees as user keystroke input — working whether Claude is
+ * still waiting on the hook or has already fallen through to a
+ * terminal y/n prompt.
+ *
+ * Failure mode: if the daemon isn't running or the WS drops, claude
+ * still works normally (the user can still type). Only the
+ * Stream-Deck-through-PTY shortcut is lost for this session.
+ */
+function connectAsPtyHolder(
+  pty: Pty,
+  opts: { port: number; cwd: string; pid: number },
+): { close: () => void } | null {
+  let ws: WebSocket | null = null;
+  try {
+    ws = new WebSocket(`ws://127.0.0.1:${opts.port}/ws`);
+  } catch {
+    return null;
+  }
+  const socket = ws;
+  socket.addEventListener("open", () => {
+    try {
+      socket.send(
+        JSON.stringify({
+          type: "pty-holder:register",
+          cwd: opts.cwd,
+          pid: opts.pid,
+        }),
+      );
+    } catch {
+      // best-effort
+    }
+  });
+  socket.addEventListener("message", (ev: MessageEvent) => {
+    try {
+      const parsed = JSON.parse(String(ev.data)) as { type?: string; data?: string };
+      if (parsed.type === "pty-write" && typeof parsed.data === "string") {
+        pty.write(parsed.data);
+      }
+    } catch {
+      // malformed — ignore
+    }
+  });
+  // Silent failure is fine — just means no keystroke injection this
+  // session. User can still type manually.
+  socket.addEventListener("error", () => {});
+  return {
+    close: () => {
+      try {
+        socket.close();
+      } catch {
+        // already closed
+      }
+    },
+  };
+}
+
 /**
  * Restore the execute bit on node-pty's spawn-helper binary if it
  * lost it during install. Bun 1.3's installer has a bug where
@@ -375,6 +447,17 @@ async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
     process.stdout.write(data);
   });
 
+  // Announce this PTY to the daemon so Stream Deck permission
+  // responses can arrive as keystroke writes (belt-and-suspenders
+  // alongside the existing hookSpecificOutput path). Connection is
+  // best-effort: if the daemon is unreachable, we continue without
+  // keystroke injection — the hook path still works as today.
+  const daemonWs = connectAsPtyHolder(proc, {
+    port: 9127,
+    cwd: process.cwd(),
+    pid: process.pid,
+  });
+
   // User keystrokes → Claude's PTY stdin. `process.stdin` must be
   // in raw mode so individual keys (including Ctrl+C) reach Claude
   // verbatim; otherwise the terminal driver would line-buffer and
@@ -407,6 +490,11 @@ async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
       process.stdin.pause();
       process.stdin.removeAllListeners("data");
       if (process.stdout.isTTY) process.stdout.removeListener("resize", onResize);
+      try {
+        daemonWs?.close();
+      } catch {
+        // already closed or never connected — ignore
+      }
       const code = exitCode ?? (signal ? 128 + signal : 1);
       if (code !== 0) io.stderr(`claude exited with code ${code}\n`);
       resolve(code);
