@@ -21,6 +21,7 @@
       },
       "dependencies": {
         "node-pty": "^1.1.0",
+        "ws": "^8.20.0",
       },
     },
     "daemon": {

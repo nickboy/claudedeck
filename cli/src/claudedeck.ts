@@ -1,12 +1,4 @@
-import {
-  appendFileSync,
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { installHooks, uninstallHooks } from "../../hooks/install";
@@ -295,78 +287,6 @@ async function runStatus(args: readonly string[], opts: CliOptions, io: CliIO): 
   }
 }
 
-/** Local alias for node-pty's pty handle — just the bits we need. */
-type Pty = { write: (data: string) => void };
-
-/**
- * Open a WebSocket to the daemon, register this process as a PTY
- * holder, and forward any `pty-write` events from the daemon into
- * the local PTY. Returns a handle with `close()` so the caller can
- * release the connection on claude exit.
- *
- * Design note: this is the CLI side of the belt-and-suspenders
- * permission path. Daemon continues to handle PreToolUse hooks as
- * before (held HTTP response → hookSpecificOutput on plugin press).
- * The NEW path runs in parallel: on permission:respond, daemon
- * also looks up a PTY holder whose cwd matches the target session
- * and fires a `pty-write` WS event with the keystroke. This CLI
- * process receives it here and writes to the local PTY, which
- * Claude sees as user keystroke input — working whether Claude is
- * still waiting on the hook or has already fallen through to a
- * terminal y/n prompt.
- *
- * Failure mode: if the daemon isn't running or the WS drops, claude
- * still works normally (the user can still type). Only the
- * Stream-Deck-through-PTY shortcut is lost for this session.
- */
-function connectAsPtyHolder(
-  pty: Pty,
-  opts: { port: number; cwd: string; pid: number },
-): { close: () => void } | null {
-  let ws: WebSocket | null = null;
-  try {
-    ws = new WebSocket(`ws://127.0.0.1:${opts.port}/ws`);
-  } catch {
-    return null;
-  }
-  const socket = ws;
-  socket.addEventListener("open", () => {
-    try {
-      socket.send(
-        JSON.stringify({
-          type: "pty-holder:register",
-          cwd: opts.cwd,
-          pid: opts.pid,
-        }),
-      );
-    } catch {
-      // best-effort
-    }
-  });
-  socket.addEventListener("message", (ev: MessageEvent) => {
-    try {
-      const parsed = JSON.parse(String(ev.data)) as { type?: string; data?: string };
-      if (parsed.type === "pty-write" && typeof parsed.data === "string") {
-        pty.write(parsed.data);
-      }
-    } catch {
-      // malformed — ignore
-    }
-  });
-  // Silent failure is fine — just means no keystroke injection this
-  // session. User can still type manually.
-  socket.addEventListener("error", () => {});
-  return {
-    close: () => {
-      try {
-        socket.close();
-      } catch {
-        // already closed
-      }
-    },
-  };
-}
-
 /**
  * Restore the execute bit on node-pty's spawn-helper binary if it
  * lost it during install. Bun 1.3's installer has a bug where
@@ -417,157 +337,54 @@ async function ensureSpawnHelperExecutable(): Promise<void> {
 /**
  * Spawn `claude` inside a pseudoterminal so the daemon can inject
  * keystrokes later (Stream Deck YES press → write `1\r` to Claude's
- * stdin, just like the user typed it). This mirrors AgentDeck's
- * PTY-adapter pattern (`bridge/src/pty-manager.ts`) and is the
- * foundation for later X-2/X-3 WS-registration + keystroke routing.
+ * stdin, just like the user typed it).
  *
- * Without PTY wrap, Bun.spawn's inherited stdio means Claude's TUI
- * works but its stdin is tied to the user's TTY — there's no file
- * descriptor the daemon can write to. With PTY wrap, the daemon
- * (via the CLI process acting as a proxy) can write into Claude's
- * stdin programmatically on Stream Deck key press.
+ * Runtime split: the PTY work runs under **Node.js**, not Bun. As of
+ * Bun 1.3.13, bun's integration with `node-pty` is broken for real
+ * TTY allocation — bash in a bun-spawned PTY exits with SIGHUP and no
+ * output. Same code under Node works (verified 2026-04-23). The
+ * dedicated `ptyRunner.cjs` handles the PTY lifecycle + WS
+ * registration with the daemon; we spawn it as a Node subprocess
+ * with stdio:"inherit" so Ghostty's TTY flows straight through into
+ * the PTY and claude sees it as a proper controlling terminal.
  *
- * `node-pty` is loaded via dynamic import so environments that
- * don't need PTY (tests, lint, Linux CI) don't require the native
- * binary to resolve. Installed as a regular dep in
- * `cli/package.json`; on macOS the prebuilt binary ships with the
- * package and no compile step is needed.
+ * Everything else in this CLI stays on bun (daemon binary, install,
+ * doctor, test-permission, etc.). Only `runClaude` shells out.
  */
 async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
-  let ptyModule: typeof import("node-pty");
-  try {
-    ptyModule = await import("node-pty");
-  } catch {
-    io.stderr("node-pty is not installed. Install it with: bun add node-pty (in cli workspace).\n");
-    return 1;
-  }
-  // Bun's installer occasionally drops the execute bit on node-pty's
-  // prebuilt spawn-helper; without it, pty.spawn fails with an opaque
-  // "posix_spawnp failed". Cheap to verify + restore — do it unconditionally
-  // before the first spawn. Idempotent.
+  // Chmod the node-pty spawn-helper binary if Bun's installer dropped
+  // its execute bit. Do this before we spawn node so the node-pty
+  // inside ptyRunner.cjs resolves cleanly.
   try {
     await ensureSpawnHelperExecutable();
   } catch {
-    // best-effort; pty.spawn will surface the real error if still broken
+    // best-effort; ptyRunner.cjs will surface the real error if it's still broken
   }
 
-  const cols = process.stdout.columns ?? 120;
-  const rows = process.stdout.rows ?? 40;
-
-  // Resolve claude via Bun.which so we can spawn it directly without a
-  // shell intermediary. Going through `$SHELL -l -c "claude ..."` added
-  // a layer that interacted poorly with bun's stdio handling — claude
-  // would start but its TUI never attached cleanly.
+  // Find claude and node on PATH. We resolve both in the parent (bun)
+  // process so the node subprocess gets absolute paths and doesn't
+  // need to re-resolve from a possibly-different PATH.
   const claudeBin = Bun.which("claude");
   if (!claudeBin) {
     io.stderr("claude: command not found. Is Claude Code installed and on $PATH?\n");
     return 1;
   }
-
-  // Trace logging so we can see each step when the wrapper silently
-  // exits. Logged to ~/.claudedeck/cli.log so interactive output
-  // isn't contaminated.
-  const clog = (msg: string): void => {
-    try {
-      appendFileSync(
-        resolve(process.env.HOME ?? "/tmp", ".claudedeck", "cli.log"),
-        `${new Date().toISOString()} ${msg}\n`,
-      );
-    } catch {
-      // best-effort
-    }
-  };
-
-  clog(`runClaude bin=${claudeBin} args=${JSON.stringify(args)} cwd=${process.cwd()}`);
-  clog(`stdin.isTTY=${process.stdin.isTTY} stdout.isTTY=${process.stdout.isTTY}`);
-
-  let proc: import("node-pty").IPty;
-  try {
-    proc = ptyModule.spawn(claudeBin, [...args], {
-      name: "xterm-256color",
-      cols,
-      rows,
-      cwd: process.cwd(),
-      env: process.env as Record<string, string>,
-      handleFlowControl: true,
-    });
-  } catch (err) {
-    clog(`pty.spawn THREW: ${err instanceof Error ? err.message : String(err)}`);
-    io.stderr(`pty.spawn failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  const nodeBin = Bun.which("node");
+  if (!nodeBin) {
+    io.stderr("node: command not found. Install Node.js (20+) so the PTY runner can spawn.\n");
     return 1;
   }
-  clog(`pty spawned pid=${proc.pid}`);
 
-  let firstDataLogged = false;
-  proc.onData((data: string) => {
-    if (!firstDataLogged) {
-      clog(`first pty data (${data.length} bytes)`);
-      firstDataLogged = true;
-    }
-    process.stdout.write(data);
+  const runnerPath = resolve(import.meta.dir ?? dirname(import.meta.path ?? "."), "ptyRunner.cjs");
+
+  // stdio:"inherit" lets Ghostty's stdin/stdout/stderr pass through
+  // bun → node → ptyRunner, so node sees a real TTY. node-pty can
+  // then allocate a proper master/slave pair with claude as the
+  // foreground process.
+  const proc = Bun.spawn([nodeBin, runnerPath, claudeBin, ...args], {
+    stdio: ["inherit", "inherit", "inherit"],
   });
-
-  // Announce this PTY to the daemon so Stream Deck permission
-  // responses can arrive as keystroke writes (belt-and-suspenders
-  // alongside the existing hookSpecificOutput path). Connection is
-  // best-effort: if the daemon is unreachable, we continue without
-  // keystroke injection — the hook path still works as today.
-  const daemonWs = connectAsPtyHolder(proc, {
-    port: 9127,
-    cwd: process.cwd(),
-    pid: process.pid,
-  });
-
-  // User keystrokes → Claude's PTY stdin. `process.stdin` must be
-  // in raw mode so individual keys (including Ctrl+C) reach Claude
-  // verbatim; otherwise the terminal driver would line-buffer and
-  // intercept common control chars.
-  const stdinIsTTY = process.stdin.isTTY;
-  if (stdinIsTTY) process.stdin.setRawMode(true);
-  process.stdin.resume();
-  process.stdin.on("data", (buf: Buffer) => {
-    proc.write(buf.toString());
-  });
-
-  // Terminal resize → resize the PTY so Claude's TUI rerenders at
-  // the correct dimensions.
-  const onResize = (): void => {
-    proc.resize(process.stdout.columns ?? 120, process.stdout.rows ?? 40);
-  };
-  if (process.stdout.isTTY) {
-    process.stdout.on("resize", onResize);
-  }
-
-  return await new Promise<number>((resolve) => {
-    proc.onExit(({ exitCode, signal }) => {
-      clog(`pty exit exitCode=${exitCode} signal=${signal} firstData=${firstDataLogged}`);
-      // Drain tick: onData and onExit are both async. The final
-      // chunk of PTY output (e.g. claude's version string or the
-      // last screen frame) may still be in transit when onExit
-      // fires. Yield one tick so stdout writes land before we
-      // release stdin and tear down.
-      setTimeout(() => {
-        if (stdinIsTTY) {
-          try {
-            process.stdin.setRawMode(false);
-          } catch {
-            // ignore — stdin might already be closed
-          }
-        }
-        process.stdin.pause();
-        process.stdin.removeAllListeners("data");
-        if (process.stdout.isTTY) process.stdout.removeListener("resize", onResize);
-        try {
-          daemonWs?.close();
-        } catch {
-          // already closed or never connected — ignore
-        }
-        const code = exitCode ?? (signal ? 128 + signal : 1);
-        if (code !== 0) io.stderr(`claude exited with code ${code}\n`);
-        resolve(code);
-      }, 50);
-    });
-  });
+  return await proc.exited;
 }
 
 async function runLogs(opts: CliOptions, io: CliIO): Promise<number> {
