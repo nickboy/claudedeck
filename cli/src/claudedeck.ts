@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { installHooks, uninstallHooks } from "../../hooks/install";
@@ -456,16 +464,46 @@ async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
     return 1;
   }
 
-  const proc = ptyModule.spawn(claudeBin, [...args], {
-    name: "xterm-256color",
-    cols,
-    rows,
-    cwd: process.cwd(),
-    env: process.env as Record<string, string>,
-    handleFlowControl: true,
-  });
+  // Trace logging so we can see each step when the wrapper silently
+  // exits. Logged to ~/.claudedeck/cli.log so interactive output
+  // isn't contaminated.
+  const clog = (msg: string): void => {
+    try {
+      appendFileSync(
+        resolve(process.env.HOME ?? "/tmp", ".claudedeck", "cli.log"),
+        `${new Date().toISOString()} ${msg}\n`,
+      );
+    } catch {
+      // best-effort
+    }
+  };
 
+  clog(`runClaude bin=${claudeBin} args=${JSON.stringify(args)} cwd=${process.cwd()}`);
+  clog(`stdin.isTTY=${process.stdin.isTTY} stdout.isTTY=${process.stdout.isTTY}`);
+
+  let proc: import("node-pty").IPty;
+  try {
+    proc = ptyModule.spawn(claudeBin, [...args], {
+      name: "xterm-256color",
+      cols,
+      rows,
+      cwd: process.cwd(),
+      env: process.env as Record<string, string>,
+      handleFlowControl: true,
+    });
+  } catch (err) {
+    clog(`pty.spawn THREW: ${err instanceof Error ? err.message : String(err)}`);
+    io.stderr(`pty.spawn failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
+  clog(`pty spawned pid=${proc.pid}`);
+
+  let firstDataLogged = false;
   proc.onData((data: string) => {
+    if (!firstDataLogged) {
+      clog(`first pty data (${data.length} bytes)`);
+      firstDataLogged = true;
+    }
     process.stdout.write(data);
   });
 
@@ -502,6 +540,7 @@ async function runClaude(args: readonly string[], io: CliIO): Promise<number> {
 
   return await new Promise<number>((resolve) => {
     proc.onExit(({ exitCode, signal }) => {
+      clog(`pty exit exitCode=${exitCode} signal=${signal} firstData=${firstDataLogged}`);
       // Drain tick: onData and onExit are both async. The final
       // chunk of PTY output (e.g. claude's version string or the
       // last screen frame) may still be in transit when onExit
