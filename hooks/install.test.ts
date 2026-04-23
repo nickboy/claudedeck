@@ -24,13 +24,14 @@ afterEach(() => {
 const readSettings = (): Record<string, unknown> =>
   JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
 
+type AnyHook = { type: string; url?: string; command?: string; timeout?: number };
+
 describe("installHooks — fresh install", () => {
   test("creates settings file with hook entries when file is missing", () => {
     installHooks({ settingsPath, port: 9127 });
     const settings = readSettings();
     expect(settings.hooks).toBeDefined();
     const hooks = settings.hooks as Record<string, unknown[]>;
-    // All 7 canonical events registered
     expect(Object.keys(hooks).sort()).toEqual(
       [
         "Notification",
@@ -44,34 +45,44 @@ describe("installHooks — fresh install", () => {
     );
   });
 
-  test("generated command contains curl, correct URL, and stdin piping", () => {
+  test("emits type:http entries with the right URL per event", () => {
     const entry = buildClaudedeckHookEntry("SessionStart", 9127);
-    expect(entry.command).toContain("curl");
-    expect(entry.command).toContain("http://127.0.0.1:9127/hooks/SessionStart");
-    expect(entry.command).toContain("-d @-");
+    expect(entry.type).toBe("http");
+    expect(entry.url).toBe("http://127.0.0.1:9127/hooks/SessionStart");
+    expect(entry.timeout).toBe(600);
   });
 
-  test("hook command preserves stdout so PreToolUse responses reach Claude", () => {
-    const entry = buildClaudedeckHookEntry("PreToolUse", 9127);
-    // curl body must NOT be redirected — Claude reads stdout.
-    // `2>/dev/null` (stderr) is fine; `>/dev/null` (stdout) is not.
-    expect(entry.command).not.toContain(" >/dev/null");
-    expect(entry.command).not.toContain(">/dev/null 2>&1");
-    expect(entry.command).toContain("2>/dev/null");
-    // Still safe on daemon-down: `|| true` keeps the hook exit code 0.
-    expect(entry.command).toContain("|| true");
+  test("URL target matches the event name for every canonical event", () => {
+    const events = [
+      "SessionStart",
+      "SessionEnd",
+      "UserPromptSubmit",
+      "PreToolUse",
+      "PostToolUse",
+      "Stop",
+      "Notification",
+    ] as const;
+    for (const ev of events) {
+      const entry = buildClaudedeckHookEntry(ev, 9127);
+      expect(entry.url.endsWith(`/hooks/${ev}`)).toBe(true);
+    }
   });
 
-  test("each injected hook is tagged so we can recognise our entries later", () => {
+  test("each injected hook is recognisable so we can replace/uninstall later", () => {
     installHooks({ settingsPath, port: 9127 });
     const settings = readSettings();
-    const hooks = settings.hooks as Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    const hooks = settings.hooks as Record<string, Array<{ hooks: AnyHook[] }>>;
     for (const event of Object.keys(hooks)) {
       const entries = hooks[event];
       expect(entries?.length).toBeGreaterThan(0);
       const ours = entries
         ?.flatMap((e) => e.hooks)
-        .filter((h) => h.command.includes(CLAUDEDECK_HOOK_TAG));
+        .filter(
+          (h) =>
+            h.type === "http" &&
+            h.url?.startsWith("http://127.0.0.1:") &&
+            h.url?.endsWith(`/hooks/${event}`),
+        );
       expect(ours?.length).toBe(1);
     }
   });
@@ -82,11 +93,16 @@ describe("installHooks — idempotent + preserves user hooks", () => {
     installHooks({ settingsPath, port: 9127 });
     installHooks({ settingsPath, port: 9127 });
     const settings = readSettings();
-    const hooks = settings.hooks as Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    const hooks = settings.hooks as Record<string, Array<{ hooks: AnyHook[] }>>;
     for (const event of Object.keys(hooks)) {
       const ourEntries = hooks[event]
         ?.flatMap((e) => e.hooks)
-        .filter((h) => h.command.includes(CLAUDEDECK_HOOK_TAG));
+        .filter(
+          (h) =>
+            h.type === "http" &&
+            h.url?.startsWith("http://127.0.0.1:") &&
+            h.url?.endsWith(`/hooks/${event}`),
+        );
       expect(ourEntries?.length).toBe(1);
     }
   });
@@ -95,10 +111,10 @@ describe("installHooks — idempotent + preserves user hooks", () => {
     installHooks({ settingsPath, port: 9127 });
     installHooks({ settingsPath, port: 9200 });
     const settings = readSettings();
-    const hooks = settings.hooks as Record<string, Array<{ hooks: Array<{ command: string }> }>>;
-    const cmd = hooks.SessionStart?.[0]?.hooks?.[0]?.command ?? "";
-    expect(cmd).toContain(":9200");
-    expect(cmd).not.toContain(":9127");
+    const hooks = settings.hooks as Record<string, Array<{ hooks: AnyHook[] }>>;
+    const url = hooks.SessionStart?.[0]?.hooks?.[0]?.url ?? "";
+    expect(url).toContain(":9200");
+    expect(url).not.toContain(":9127");
   });
 
   test("preserves pre-existing user hooks in the same event", () => {
@@ -117,11 +133,18 @@ describe("installHooks — idempotent + preserves user hooks", () => {
     );
     installHooks({ settingsPath, port: 9127 });
     const settings = readSettings();
-    const hooks = settings.hooks as Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    const hooks = settings.hooks as Record<string, Array<{ hooks: AnyHook[] }>>;
     const sessionStart = hooks.SessionStart ?? [];
-    const allCommands = sessionStart.flatMap((e) => e.hooks).map((h) => h.command);
-    expect(allCommands).toContain("echo 'user existing hook'");
-    expect(allCommands.some((c) => c.includes(CLAUDEDECK_HOOK_TAG))).toBe(true);
+    const allHooks = sessionStart.flatMap((e) => e.hooks);
+    expect(allHooks.some((h) => h.command === "echo 'user existing hook'")).toBe(true);
+    expect(
+      allHooks.some(
+        (h) =>
+          h.type === "http" &&
+          h.url?.startsWith("http://127.0.0.1:") &&
+          h.url?.endsWith("/hooks/SessionStart"),
+      ),
+    ).toBe(true);
   });
 
   test("preserves non-hook sections of settings.local.json", () => {
@@ -137,10 +160,39 @@ describe("installHooks — idempotent + preserves user hooks", () => {
     expect((settings.permissions as { allow: string[] }).allow).toEqual(["Bash(ls:*)"]);
     expect((settings.customField as { keep: boolean }).keep).toBe(true);
   });
+
+  test("replaces a legacy type:command entry with the new type:http entry", () => {
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "",
+              hooks: [
+                {
+                  type: "command",
+                  command: `curl -sf http://127.0.0.1:9127/hooks/PreToolUse ${CLAUDEDECK_HOOK_TAG}`,
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    installHooks({ settingsPath, port: 9127 });
+    const settings = readSettings();
+    const hooks = settings.hooks as Record<string, Array<{ hooks: AnyHook[] }>>;
+    const preTool = hooks.PreToolUse ?? [];
+    const allHooks = preTool.flatMap((e) => e.hooks);
+    // Legacy command entry replaced, new http entry present.
+    expect(allHooks.some((h) => h.type === "command")).toBe(false);
+    expect(allHooks.some((h) => h.type === "http")).toBe(true);
+  });
 });
 
 describe("uninstallHooks", () => {
-  test("removes only our entries, preserves user hooks", () => {
+  test("removes our http entries, preserves user hooks", () => {
     writeFileSync(
       settingsPath,
       JSON.stringify({
@@ -152,13 +204,38 @@ describe("uninstallHooks", () => {
     installHooks({ settingsPath, port: 9127 });
     uninstallHooks({ settingsPath });
     const settings = readSettings();
-    const hooks = (settings.hooks ?? {}) as Record<
-      string,
-      Array<{ hooks: Array<{ command: string }> }>
-    >;
+    const hooks = (settings.hooks ?? {}) as Record<string, Array<{ hooks: AnyHook[] }>>;
     const sessionStart = hooks.SessionStart ?? [];
-    const allCommands = sessionStart.flatMap((e) => e.hooks).map((h) => h.command);
-    expect(allCommands).toEqual(["echo user"]);
+    const allHooks = sessionStart.flatMap((e) => e.hooks);
+    expect(allHooks).toHaveLength(1);
+    expect(allHooks[0]?.command).toBe("echo user");
+  });
+
+  test("removes legacy command entries when uninstalling after a version bump", () => {
+    // Pre-existing state from an older ClaudeDeck install (command type
+    // with CLAUDEDECK_HOOK_TAG marker).
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "",
+              hooks: [
+                {
+                  type: "command",
+                  command: `curl -sf http://127.0.0.1:9127/hooks/PreToolUse ${CLAUDEDECK_HOOK_TAG}`,
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    uninstallHooks({ settingsPath });
+    const settings = readSettings();
+    const hooks = (settings.hooks ?? {}) as Record<string, unknown[]>;
+    expect(hooks.PreToolUse === undefined || (hooks.PreToolUse?.length ?? 0) === 0).toBe(true);
   });
 
   test("removes empty event arrays after uninstall", () => {
@@ -166,7 +243,6 @@ describe("uninstallHooks", () => {
     uninstallHooks({ settingsPath });
     const settings = readSettings();
     const hooks = (settings.hooks ?? {}) as Record<string, unknown[]>;
-    // All of our added events should be empty-or-gone since the user had none.
     for (const event of [
       "SessionStart",
       "SessionEnd",
@@ -189,7 +265,7 @@ describe("uninstallHooks", () => {
     );
     uninstallHooks({ settingsPath });
     const settings = readSettings();
-    const hooks = settings.hooks as Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    const hooks = settings.hooks as Record<string, Array<{ hooks: AnyHook[] }>>;
     expect(hooks.SessionStart?.[0]?.hooks?.[0]?.command).toBe("x");
   });
 

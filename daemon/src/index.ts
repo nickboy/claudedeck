@@ -22,6 +22,20 @@ async function main(): Promise<void> {
 
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
+  // Make silent crashes visible. launchd auto-restarts the daemon on
+  // exit; without these handlers an uncaught error = invisible
+  // respawn cycle. stderr is redirected to ~/.claudedeck/daemon.log.
+  process.on("uncaughtException", (err: Error) => {
+    console.error("FATAL uncaughtException:", err.message);
+    if (err.stack) console.error(err.stack);
+    process.exit(1);
+  });
+  process.on("unhandledRejection", (reason: unknown) => {
+    const msg =
+      reason instanceof Error ? `${reason.message}\n${reason.stack ?? ""}` : String(reason);
+    console.error("unhandledRejection:", msg);
+  });
 }
 
 if (import.meta.main) {

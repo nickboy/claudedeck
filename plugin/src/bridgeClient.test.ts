@@ -133,6 +133,14 @@ describe("BridgeClient message handling", () => {
     ]);
   });
 
+  test("send returns true when connected", () => {
+    client = makeClient();
+    client.start();
+    latestSocket()?.open();
+    const sent = client.send({ type: "session:focus", sessionId: "s1" });
+    expect(sent).toBe(true);
+  });
+
   test("send when disconnected queues the command and flushes on open", () => {
     client = makeClient();
     client.start();
@@ -141,6 +149,16 @@ describe("BridgeClient message handling", () => {
     expect(latestSocket()?.sent).toHaveLength(0);
     latestSocket()?.open();
     expect(latestSocket()?.sent).toHaveLength(1);
+  });
+
+  test("send returns false when disconnected (command is queued, not transmitted)", () => {
+    client = makeClient();
+    client.start();
+    // socket is in "connecting" state, not "connected"
+    const sent = client.send({ type: "session:focus", sessionId: "s1" });
+    expect(sent).toBe(false);
+    // verify the command was queued for later flush
+    expect(latestSocket()?.sent).toHaveLength(0);
   });
 });
 

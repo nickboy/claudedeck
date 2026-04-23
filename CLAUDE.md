@@ -134,15 +134,52 @@ it live in `docs/ci.md`.
   `willAppear` re-fire. Permanent fix is an SDK quirk — tracked for
   later.
 
-- **PreToolUse is gated on plugin subscription with a 5 s cap.** When
+- **PreToolUse is gated on plugin subscription with a 590 s cap.** When
   a Stream Deck plugin is connected (`subs > 0`), the daemon holds the
-  hook HTTP response for up to 5 s waiting for a physical key press
-  (`permission:respond` WS command). If the user presses within that
+  hook HTTP response for up to 590 s waiting for a physical key press
+  (`permission:respond` WS command). The cap is deliberately 10 s
+  under Claude Code's own 600 s per-hook timeout so the user has the
+  full window Claude itself would wait. If the user presses within the
   window, the decision (`allow`/`deny`) flows back to Claude via
   `hookSpecificOutput`. If no one presses, the timeout body is empty
-  and Claude falls through to its own allow-list — no terminal
-  prompt. With no plugin connected, the hook returns immediately.
-  See `docs/deferred.md` §3 for full semantics.
+  and Claude falls through to its own allow-list — no terminal prompt.
+  With no plugin connected, the hook returns immediately.
+  See `docs/deferred.md` §3 and `daemon/src/server.ts:17-27` for
+  the full sizing history (5 → 20 → 60 → 300 → 590 s).
+
+## Diagnosing permission issues
+
+When a Stream Deck key press doesn't reach Claude (tool stays blocked
+or Claude falls back to the terminal y/n prompt), the fastest first
+response is:
+
+```bash
+claude --debug hooks --debug-file /tmp/claude-hooks.log
+```
+
+`--debug hooks` prints matcher checks, hook exit codes, and stdout
+parsing results to the specified log file. Cross-reference three logs
+together to pin down where the chain broke:
+
+- `/tmp/claude-hooks.log` — Claude's view: was the hook fired, did it
+  exit, what JSON did Claude parse from stdout?
+- `~/.claudedeck/daemon.log` — daemon's view: did the hook arrive
+  (`hook PreToolUse session=... subs=N`), did a WS key press come back
+  (`ws-cmd permission:respond sid=... decision=... hasPending=true`)?
+- `~/.claudedeck/plugin.log` — plugin's view:
+  `permission:pending incoming`, `repaintPermissions`, `keyDown
+  permission.yes focused=... target=...`.
+
+Match the observed state against this decision tree:
+
+| Plugin log on press | Daemon log on press | Suspect |
+| --- | --- | --- |
+| `target=none` | no new `ws-cmd` line | Focus on a session with no pending. Press the slot for the session waiting on you first, then press Row 2 again. |
+| `target=abc...` | no new `ws-cmd` line | Plugin WS disconnected. Row 2 should show `!YES` prefix in this case; pressing will flash an alert instead of the green checkmark. |
+| `target=abc...` | `ws-cmd ... hasPending=false` | Pending already cleared before the press (timeout, PostToolUse, or a double-press). |
+| `target=abc...` | `ws-cmd ... hasPending=true` | Chain is correct — if Claude still shows y/n, a `permissions.ask` rule is overriding. Check `jq '.permissions.ask' ~/.claude/settings.local.json` and the project-local `.claude/settings.local.json`. |
+
+Source: `docs/2026-04-21-yes-button-bug.md` (verified against source).
 
 ## Scope (v1)
 

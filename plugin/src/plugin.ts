@@ -23,6 +23,18 @@ const plog = (msg: string): void => {
   }
 };
 
+// Visibility for silent crashes. SDA respawns the plugin on uncaught
+// exceptions with no user feedback; these handlers at least leave a
+// trace in ~/.claudedeck/plugin.log so the respawn cycle is
+// debuggable. Do NOT call process.exit — let SDA handle the restart.
+process.on("uncaughtException", (err: Error) => {
+  plog(`FATAL uncaughtException: ${err.message}\n${err.stack ?? "(no stack)"}`);
+});
+process.on("unhandledRejection", (reason: unknown) => {
+  const msg = reason instanceof Error ? `${reason.message}\n${reason.stack ?? ""}` : String(reason);
+  plog(`FATAL unhandledRejection: ${msg}`);
+});
+
 import streamDeck, {
   type KeyDownEvent,
   SingletonAction,
@@ -42,6 +54,7 @@ import {
   type PendingPermissionTarget,
   type PermissionKind,
   renderPermissionKey,
+  resolvePendingTarget,
 } from "./actions/permission";
 import { renderPlaceholder } from "./actions/placeholder";
 import { cyclePlanMode, renderPlanUsage } from "./actions/planUsage";
@@ -81,16 +94,8 @@ let planMode: PlanMetricKey = "fiveHour";
 let planError: string | undefined;
 let menuView: MenuView = "default";
 
-/**
- * What the Row 2 permission keys should currently reflect: the
- * focused session's pending permission, if any. Returning undefined
- * puts the keys in their idle label-only state (YES / NO / ALL).
- */
 function currentPending(): PendingPermissionTarget | undefined {
-  if (!focusedSessionId) return undefined;
-  const info = pendingBySession.get(focusedSessionId);
-  if (!info) return undefined;
-  return { sessionId: focusedSessionId, toolName: info.toolName };
+  return resolvePendingTarget(focusedSessionId, pendingBySession);
 }
 
 // ─── Placeholder ─────────────────────────────────────────────────────
@@ -109,21 +114,36 @@ abstract class PermissionAction extends SingletonAction {
   abstract readonly kind: PermissionKind;
 
   override async onWillAppear(ev: WillAppearEvent): Promise<void> {
-    const { title } = renderPermissionKey(this.kind, currentPending());
+    const { title } = renderPermissionKey(this.kind, currentPending(), bridge.state);
     await ev.action.setTitle(title);
   }
 
   override async onKeyDown(ev: KeyDownEvent): Promise<void> {
     const target = currentPending();
     plog(
-      `keyDown permission.${this.kind} focused=${focusedSessionId?.slice(0, 8) ?? "none"} target=${target?.sessionId.slice(0, 8) ?? "none"} totalPending=${pendingBySession.size}`,
+      `keyDown permission.${this.kind} focused=${focusedSessionId?.slice(0, 8) ?? "none"} target=${target?.sessionId.slice(0, 8) ?? "none"} totalPending=${pendingBySession.size} bridge=${bridge.state}`,
     );
-    if (!target) return;
-    bridge.send({
+    // No pending target → show alert (red X flash), don't fake a
+    // confirmation. Previously returned silently, leaving the user
+    // to wonder whether their press registered at all.
+    if (!target) {
+      await ev.action.showAlert();
+      return;
+    }
+    // bridge.send returns false when WS is disconnected and the
+    // command was queued rather than transmitted. Show alert instead
+    // of the Stream Deck's default ok-checkmark so the user knows
+    // Claude won't act on this press (see yes-button-bug.md Suspect A).
+    const sent = bridge.send({
       type: "permission:respond",
       sessionId: target.sessionId,
       decision: PERMISSION_DECISION[this.kind],
     });
+    if (!sent) {
+      plog(`keyDown permission.${this.kind} DROPPED bridge=${bridge.state}`);
+      await ev.action.showAlert();
+      return;
+    }
     await ev.action.showOk();
   }
 }
@@ -203,10 +223,10 @@ const menuAction = new MenuAction();
 async function repaintPermissions(): Promise<void> {
   const target = currentPending();
   plog(
-    `repaintPermissions focused=${focusedSessionId?.slice(0, 8) ?? "none"} target=${target?.sessionId.slice(0, 8) ?? "none"} tool=${target?.toolName ?? "-"} totalPending=${pendingBySession.size}`,
+    `repaintPermissions focused=${focusedSessionId?.slice(0, 8) ?? "none"} target=${target?.sessionId.slice(0, 8) ?? "none"} tool=${target?.toolName ?? "-"} totalPending=${pendingBySession.size} bridge=${bridge.state}`,
   );
   for (const inst of permissionActions) {
-    const { title } = renderPermissionKey(inst.kind, target);
+    const { title } = renderPermissionKey(inst.kind, target, bridge.state);
     for (const visible of inst.actions) await visible.setTitle(title);
   }
 }
@@ -256,6 +276,9 @@ bridge.on("state", async (state: BridgeState) => {
       await (visible as { showOk: () => Promise<void> }).showOk();
     }
   }
+  // Row 2 keys carry a `!` prefix when the bridge is down so the user
+  // can see presses won't flow through — repaint on every state flip.
+  await repaintPermissions();
   await repaintMenu();
 });
 
@@ -307,15 +330,20 @@ bridge.on("event", async (event: WsEvent) => {
       };
       if (perm.sessionId && perm.permission?.toolName) {
         pendingBySession.set(perm.sessionId, { toolName: perm.permission.toolName });
-        // Always auto-focus the NEWEST pending. Prior rule ("don't
-        // steal focus if focused session has its own pending") was
-        // too conservative — if session A was pending and session B
-        // arrived, Row 2 kept showing A, so B starved. Now Row 2
-        // always tracks "the thing that just asked for attention";
-        // user can press any other slot's key to navigate back to a
-        // deferred pending.
+        // Only auto-focus if the currently-focused session has no
+        // pending of its own. Live-test feedback: "always steal
+        // focus" caused external tools (e.g. a test-permission run
+        // firing while real Claude had an active pending) to yank
+        // Row 2 away mid-decision — user's next YES press resolved
+        // the interloper instead of the Claude session they were
+        // deciding on. The rejected alternative of "never steal"
+        // starved test-permission; the CLI now sends an explicit
+        // session:focus command to handle its own case.
+        const focusedHasPending = focusedSessionId ? pendingBySession.has(focusedSessionId) : false;
         const preFocus = focusedSessionId;
-        focusedSessionId = perm.sessionId;
+        if (!focusedSessionId || !focusedHasPending) {
+          focusedSessionId = perm.sessionId;
+        }
         plog(
           `permission:pending incoming sid=${perm.sessionId.slice(0, 8)} tool=${perm.permission.toolName} preFocus=${preFocus?.slice(0, 8) ?? "none"} postFocus=${focusedSessionId?.slice(0, 8) ?? "none"} totalPending=${pendingBySession.size}`,
         );

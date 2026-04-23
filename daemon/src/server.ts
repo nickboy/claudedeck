@@ -13,25 +13,17 @@ export interface ServerOptions {
    * How long a PreToolUse hook waits for a plugin `permission:respond`
    * before falling back to an empty body. Only applies when the
    * plugin is actually connected; with no subscribers the hook
-   * returns immediately. Default 5 min (300s).
+   * returns immediately.
    *
-   * Sizing rationale (verified against code.claude.com/docs/en/hooks-guide
-   * on 2026-04-21): Claude Code's OWN per-hook timeout is 10 min
-   * (600s) by default. Staying comfortably under that means our
-   * response body (with or without `hookSpecificOutput`) ALWAYS
-   * arrives before Claude gives up, so a physical key press is
-   * never wasted by a race with Claude's fallback.
-   *
-   * Nick's earlier hypothesis that Claude "times out at 60s and
-   * shows y/n in the terminal" was wrong on both counts:
-   *   1. Claude's default is 600s, not 60s.
-   *   2. On hook timeout, Claude treats it as a non-blocking error
-   *      (tool proceeds with a log notice), NOT a fallback to the
-   *      y/n prompt.
-   * The y/n prompt Nick saw was because our daemon returned
-   * `{received:true}` with no `permissionDecision` — which made
-   * Claude fall through to its own permission rules (prompt user
-   * for tools not on the allowlist).
+   * Default 590s — 10s under Claude Code's own 600s hook timeout
+   * (verified on 2026-04-21 at code.claude.com/docs/en/hooks-guide).
+   * That buys the user the FULL window Claude itself would wait,
+   * so a physical key press within 10 minutes always reaches Claude
+   * before Claude falls through to its own terminal permission
+   * prompt. Earlier iterations (5 / 20 / 60 / 300s) had user's
+   * presses landing after OUR timeout but while Claude was still
+   * waiting — late presses cleared plugin state but couldn't undo
+   * Claude's fall-through.
    */
   permissionTimeoutMs?: number;
 }
@@ -105,7 +97,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         // through to its allow-list rather than prompting the user in
         // the terminal. Every other event stays fire-and-forget.
         if (event === "PreToolUse" && sockets.size > 0) {
-          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 300_000);
+          return await handlePreToolUse(payload, store, opts.permissionTimeoutMs ?? 590_000);
         }
 
         try {
