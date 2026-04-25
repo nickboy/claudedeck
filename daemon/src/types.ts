@@ -91,6 +91,15 @@ export type WsEvent =
 
 export type WsCommand =
   | { type: "session:focus"; sessionId: string }
+  /**
+   * Plugin → daemon: bring Ghostty to the foreground and select the
+   * tab where this Claude session is running. Pure side-effect on the
+   * daemon (no state change) — distinct from `session:focus` which
+   * tracks plugin-internal focus state. Sent on Row 0 slot press
+   * alongside `session:focus` so the user can be in any other app
+   * and still jump straight to the right Ghostty tab.
+   */
+  | { type: "session:jump"; sessionId: string }
   | {
       type: "permission:respond";
       sessionId: string;

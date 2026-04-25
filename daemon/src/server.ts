@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from "bun";
+import { runGhosttyFocus } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
 import type { PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
@@ -9,6 +10,14 @@ export interface ServerOptions {
   port: number;
   store: StateStore;
   version?: string;
+  /**
+   * Side-effect invoked when a plugin sends `session:jump` — should
+   * activate Ghostty and select the tab whose controlling shell PID
+   * equals the argument. Defaults to `runGhosttyFocus` (osascript
+   * spawn). Tests inject a stub to verify the command was dispatched
+   * with the correct shellPid without running osascript.
+   */
+  focusGhostty?: (shellPid: number | undefined) => void;
 }
 
 export interface PtyHolderInfo {
@@ -44,6 +53,7 @@ interface WsData {
 export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const { store } = opts;
   const version = opts.version ?? "0.0.0";
+  const focusGhostty = opts.focusGhostty ?? runGhosttyFocus;
   const sockets = new Set<ServerWebSocket<WsData>>();
   // Per-session PTY-holder registry. Populated when a `claudedeck
   // claude` process sends `pty-holder:register` over its WS. Keyed by
@@ -60,6 +70,17 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const broadcast = (event: WsEvent): void => {
     const line = JSON.stringify(event);
     for (const ws of sockets) ws.send(line);
+  };
+
+  // Hoisted so the WS message handler (defined inside Bun.serve, below)
+  // can call this on session:jump without a forward reference.
+  const ptyHolderForSession = (sessionId: string): PtyHolderInfo | undefined => {
+    const session = store.get(sessionId);
+    if (!session?.cwd) return undefined;
+    for (const meta of ptyHolders.values()) {
+      if (meta.cwd === session.cwd) return meta;
+    }
+    return undefined;
   };
 
   store.on("event", (event: WsEvent) => broadcast(event));
@@ -189,6 +210,23 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           return;
         }
 
+        // Plugin session:jump — bring Ghostty to the foreground and
+        // select the tab where this session is running. Pure side
+        // effect; doesn't change daemon state. shellPid (recorded in
+        // pty-holder:register) is the controlling shell ancestor PID
+        // that Ghostty's AS dictionary reports per tab. If we never
+        // got one (older ptyRunner, plain `claude` invocation, etc.),
+        // we still fire activate-only — Ghostty foregrounds, user
+        // ⌘-clicks the right tab themselves.
+        if (cmd.type === "session:jump") {
+          const holder = ptyHolderForSession(cmd.sessionId);
+          console.log(
+            `ws-cmd session:jump sid=${cmd.sessionId.slice(0, 8)} shellPid=${holder?.shellPid ?? "-"}`,
+          );
+          focusGhostty(holder?.shellPid);
+          return;
+        }
+
         handleCommand(cmd, store);
       },
       close(ws) {
@@ -203,15 +241,6 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   if (port === undefined) {
     throw new Error("Bun.serve did not return a port");
   }
-
-  const ptyHolderForSession = (sessionId: string): PtyHolderInfo | undefined => {
-    const session = store.get(sessionId);
-    if (!session?.cwd) return undefined;
-    for (const meta of ptyHolders.values()) {
-      if (meta.cwd === session.cwd) return meta;
-    }
-    return undefined;
-  };
 
   return {
     port,
