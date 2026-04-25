@@ -138,6 +138,11 @@ abstract class PermissionAction extends SingletonAction {
       type: "permission:respond",
       sessionId: target.sessionId,
       decision: PERMISSION_DECISION[this.kind],
+      // `kind` lets the daemon distinguish ALWAYS (option 2 → 2\r,
+      // adds tool to project allowlist) from YES (option 1 → 1\r,
+      // single-call). decision alone can't disambiguate because
+      // both YES and ALWAYS map to "allow".
+      kind: this.kind,
     });
     if (!sent) {
       plog(`keyDown permission.${this.kind} DROPPED bridge=${bridge.state}`);
