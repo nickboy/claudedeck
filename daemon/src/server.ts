@@ -11,6 +11,13 @@ export interface ServerOptions {
   version?: string;
 }
 
+export interface PtyHolderInfo {
+  cwd: string;
+  pid: number;
+  /** Controlling shell PID — what Ghostty's AS dictionary reports per tab. */
+  shellPid?: number;
+}
+
 export interface DaemonServer {
   port: number;
   close: () => Promise<void>;
@@ -20,6 +27,14 @@ export interface DaemonServer {
    * through the stateStore.
    */
   broadcast: (event: WsEvent) => void;
+  /**
+   * Look up the registered PTY holder whose cwd matches the given
+   * session's cwd. Returns undefined when no session is registered for
+   * `sessionId` or no holder has matching cwd. Used by phase 6
+   * `session:jump` so the daemon can map sessionId → shellPid → focus
+   * the right Ghostty tab.
+   */
+  ptyHolderForSession: (sessionId: string) => PtyHolderInfo | undefined;
 }
 
 interface WsData {
@@ -36,7 +51,10 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   // find a matching holder when a plugin `permission:respond` arrives
   // so we can ALSO fire a `pty-write` into the local Claude PTY
   // (belt-and-suspenders alongside the hookSpecificOutput response).
-  const ptyHolders = new Map<ServerWebSocket<WsData>, { cwd: string; pid: number }>();
+  const ptyHolders = new Map<
+    ServerWebSocket<WsData>,
+    { cwd: string; pid: number; shellPid?: number }
+  >();
   let nextWsId = 1;
 
   const broadcast = (event: WsEvent): void => {
@@ -142,9 +160,14 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
 
         // PTY-holder registration: a `claudedeck claude` process
         // announcing it wraps claude in a PTY for this cwd/pid.
+        // `shellPid` (optional) is the controlling shell ancestor —
+        // matches Ghostty's AppleScript-reported terminal pid for
+        // phase 6 jump-to-tab.
         if (cmd.type === "pty-holder:register") {
-          ptyHolders.set(ws, { cwd: cmd.cwd, pid: cmd.pid });
-          console.log(`ws-cmd pty-holder:register id=${ws.data.id} cwd=${cmd.cwd} pid=${cmd.pid}`);
+          ptyHolders.set(ws, { cwd: cmd.cwd, pid: cmd.pid, shellPid: cmd.shellPid });
+          console.log(
+            `ws-cmd pty-holder:register id=${ws.data.id} cwd=${cmd.cwd} pid=${cmd.pid} shellPid=${cmd.shellPid ?? "-"}`,
+          );
           return;
         }
 
@@ -181,6 +204,15 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
     throw new Error("Bun.serve did not return a port");
   }
 
+  const ptyHolderForSession = (sessionId: string): PtyHolderInfo | undefined => {
+    const session = store.get(sessionId);
+    if (!session?.cwd) return undefined;
+    for (const meta of ptyHolders.values()) {
+      if (meta.cwd === session.cwd) return meta;
+    }
+    return undefined;
+  };
+
   return {
     port,
     close: () =>
@@ -189,6 +221,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         resolve();
       }),
     broadcast,
+    ptyHolderForSession,
   };
 }
 
