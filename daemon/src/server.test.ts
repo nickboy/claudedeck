@@ -295,3 +295,46 @@ describe("daemon HTTP server — pty-write keystroke routing", () => {
     plugin.close();
   });
 });
+
+describe("daemon HTTP server — pty-holder shellPid registration", () => {
+  test("ptyHolderForSession returns undefined when no holder registered", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
+    expect(server.ptyHolderForSession("s1")).toBeUndefined();
+  });
+
+  test("ptyHolderForSession returns undefined for unknown session", () => {
+    expect(server.ptyHolderForSession("does-not-exist")).toBeUndefined();
+  });
+
+  test("pty-holder:register stores shellPid and ptyHolderForSession exposes it", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "pty-holder:register", cwd: "/x", pid: 4242, shellPid: 1093 }));
+    // Allow the register to flush through the WS message handler.
+    await new Promise((r) => setTimeout(r, 50));
+    const holder = server.ptyHolderForSession("s1");
+    expect(holder).toBeDefined();
+    expect(holder?.cwd).toBe("/x");
+    expect(holder?.pid).toBe(4242);
+    expect(holder?.shellPid).toBe(1093);
+    ws.close();
+  });
+
+  test("pty-holder:register without shellPid still works (backward compat)", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "pty-holder:register", cwd: "/x", pid: 4242 }));
+    await new Promise((r) => setTimeout(r, 50));
+    const holder = server.ptyHolderForSession("s1");
+    expect(holder?.shellPid).toBeUndefined();
+    ws.close();
+  });
+});

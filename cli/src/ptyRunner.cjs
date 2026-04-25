@@ -25,6 +25,7 @@ const { homedir } = require("node:os");
 const { appendFileSync, existsSync, mkdirSync } = require("node:fs");
 const { resolve, join, dirname } = require("node:path");
 const { WebSocket } = require("ws");
+const { resolveShellPid } = require("./shellPidResolver.cjs");
 
 const CLAUDEDECK_DIR = join(homedir(), ".claudedeck");
 try {
@@ -112,22 +113,46 @@ if (process.stdout.isTTY) {
   process.stdout.on("resize", onResize);
 }
 
+// Compute the controlling shell PID once at startup — what Ghostty's
+// AppleScript dictionary reports as `pid` of each tab's focused
+// terminal. Used by phase 6 jump-to-tab so daemon can pick the
+// right Ghostty tab. Walks the ancestor chain via /bin/ps until a
+// process whose parent is Ghostty is found; falls back to ptyRunner's
+// own pid if Ghostty isn't an ancestor (e.g. invoked under tmux/SSH).
+const shellPid = resolveShellPid(process.pid);
+clog(`resolved shellPid=${shellPid} (own pid=${process.pid})`);
+
 // Daemon WS registration so Stream Deck permission presses can
 // translate into keystrokes on the local PTY. Best-effort — if the
-// daemon isn't running, claude still works manually.
+// daemon isn't running, claude still works manually. Reconnects with
+// exponential backoff so daemon restarts don't permanently break
+// keystroke routing.
 let daemonSocket = null;
-try {
-  daemonSocket = new WebSocket("ws://127.0.0.1:9127/ws");
+let wsClosed = false;
+let reconnectMs = 500;
+const MAX_RECONNECT_MS = 30_000;
+
+function connectDaemon() {
+  if (wsClosed) return;
+  try {
+    daemonSocket = new WebSocket("ws://127.0.0.1:9127/ws");
+  } catch (err) {
+    clog(`ws ctor threw: ${err?.message}`);
+    scheduleReconnect();
+    return;
+  }
   daemonSocket.on("open", () => {
+    reconnectMs = 500; // reset backoff on successful connect
     try {
       daemonSocket.send(
         JSON.stringify({
           type: "pty-holder:register",
           cwd: process.cwd(),
           pid: process.pid,
+          shellPid,
         }),
       );
-      clog(`ws open + registered cwd=${process.cwd()} pid=${process.pid}`);
+      clog(`ws open + registered cwd=${process.cwd()} pid=${process.pid} shellPid=${shellPid}`);
     } catch (err) {
       clog(`ws register send failed: ${err?.message}`);
     }
@@ -148,10 +173,19 @@ try {
   });
   daemonSocket.on("close", () => {
     clog("ws closed");
+    daemonSocket = null;
+    if (!wsClosed) scheduleReconnect();
   });
-} catch (err) {
-  clog(`ws setup failed: ${err?.message}`);
 }
+
+function scheduleReconnect() {
+  const delay = reconnectMs;
+  reconnectMs = Math.min(MAX_RECONNECT_MS, reconnectMs * 2);
+  clog(`ws reconnect in ${delay}ms`);
+  setTimeout(connectDaemon, delay);
+}
+
+connectDaemon();
 
 proc.onExit(({ exitCode, signal }) => {
   clog(`exit exitCode=${exitCode} signal=${signal} firstData=${firstDataLogged}`);
@@ -164,6 +198,8 @@ proc.onExit(({ exitCode, signal }) => {
     process.stdin.pause();
     process.stdin.removeAllListeners("data");
     if (process.stdout.isTTY) process.stdout.removeListener("resize", onResize);
+    // Tell the reconnect loop to stop firing now that we're tearing down.
+    wsClosed = true;
     try {
       daemonSocket?.close();
     } catch {}

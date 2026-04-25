@@ -111,11 +111,18 @@ export type WsCommand =
    * records cwd/pid for later routing of `pty-write` events when
    * a plugin sends `permission:respond` and no HTTP hook is
    * still held for that session.
+   *
+   * `shellPid` is the controlling shell ancestor PID — what
+   * Ghostty's AppleScript dictionary reports on each tab's
+   * `focused terminal`. Used by phase 6 (jump-to-tab) to pick the
+   * right Ghostty tab when the user presses a session slot.
+   * Optional for backward compat with older ptyRunners.
    */
   | {
       type: "pty-holder:register";
       cwd: string;
       pid: number;
+      shellPid?: number;
     };
 
 export const MAX_SESSIONS = 10;
