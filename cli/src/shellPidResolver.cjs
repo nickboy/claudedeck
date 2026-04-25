@@ -81,4 +81,39 @@ function resolveShellPid(startPid, lookup = defaultLookup, maxHops = 16) {
   return pid;
 }
 
-module.exports = { resolveShellPid, defaultLookup };
+/**
+ * Walk upward from startPid and return EVERY ancestor PID up to (and
+ * including) the one whose parent is Ghostty. Inclusive of startPid.
+ *
+ * Why a list instead of one PID: Ghostty's AppleScript dictionary
+ * reports `pid of focused terminal` as the **foreground process group
+ * leader** of the tab — which depending on what's running is bun,
+ * bash, or even zsh. We can't predict ahead of time which level
+ * Ghostty will report, so we send all candidates and let the daemon
+ * match on whichever is current.
+ *
+ * Returns [startPid] when the lookup fails or no Ghostty ancestor is
+ * found within maxHops — daemon then falls through to bare activate.
+ */
+function resolveAncestorPids(startPid, lookup = defaultLookup, maxHops = 16) {
+  const chain = [startPid];
+  let pid = startPid;
+  for (let i = 0; i < maxHops; i++) {
+    const info = lookup(pid);
+    if (!info) return chain;
+    const { ppid } = info;
+    if (ppid <= 1) return chain;
+    const parentInfo = lookup(ppid);
+    if (!parentInfo) return chain;
+    if (/ghostty/i.test(parentInfo.comm)) {
+      // pid's parent is Ghostty — pid itself is in the chain already
+      // (if pid !== startPid we appended it last iteration). Stop here.
+      return chain;
+    }
+    chain.push(ppid);
+    pid = ppid;
+  }
+  return chain;
+}
+
+module.exports = { resolveShellPid, resolveAncestorPids, defaultLookup };

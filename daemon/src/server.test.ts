@@ -299,10 +299,10 @@ describe("daemon HTTP server — pty-write keystroke routing", () => {
 describe("daemon HTTP server — session:jump → focusGhostty", () => {
   /**
    * Override the per-test server with one that captures focusGhostty
-   * calls so we can assert on the shellPid the daemon picks without
+   * calls so we can assert on the ancestorPids the daemon picks without
    * actually spawning osascript.
    */
-  let focusCalls: Array<number | undefined> = [];
+  let focusCalls: Array<number[] | undefined> = [];
 
   beforeEach(async () => {
     focusCalls = [];
@@ -311,12 +311,12 @@ describe("daemon HTTP server — session:jump → focusGhostty", () => {
       host: "127.0.0.1",
       port: 0,
       store,
-      focusGhostty: (shellPid) => focusCalls.push(shellPid),
+      focusGhostty: (ancestorPids) => focusCalls.push(ancestorPids),
     });
     base = `http://127.0.0.1:${server.port}`;
   });
 
-  test("session:jump on a registered session forwards the holder's shellPid", async () => {
+  test("session:jump on a registered session forwards the holder's ancestorPids", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
     const holder = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
@@ -324,7 +324,12 @@ describe("daemon HTTP server — session:jump → focusGhostty", () => {
       holder.addEventListener("error", reject, { once: true });
     });
     holder.send(
-      JSON.stringify({ type: "pty-holder:register", cwd: "/proj-a", pid: 4242, shellPid: 1093 }),
+      JSON.stringify({
+        type: "pty-holder:register",
+        cwd: "/proj-a",
+        pid: 4242,
+        ancestorPids: [4242, 4001, 1093],
+      }),
     );
     await new Promise((r) => setTimeout(r, 50));
 
@@ -336,7 +341,7 @@ describe("daemon HTTP server — session:jump → focusGhostty", () => {
     plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(focusCalls).toEqual([1093]);
+    expect(focusCalls).toEqual([[4242, 4001, 1093]]);
     holder.close();
     plugin.close();
   });
@@ -371,7 +376,7 @@ describe("daemon HTTP server — session:jump → focusGhostty", () => {
   });
 });
 
-describe("daemon HTTP server — pty-holder shellPid registration", () => {
+describe("daemon HTTP server — pty-holder ancestorPids registration", () => {
   test("ptyHolderForSession returns undefined when no holder registered", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
     expect(server.ptyHolderForSession("s1")).toBeUndefined();
@@ -381,25 +386,32 @@ describe("daemon HTTP server — pty-holder shellPid registration", () => {
     expect(server.ptyHolderForSession("does-not-exist")).toBeUndefined();
   });
 
-  test("pty-holder:register stores shellPid and ptyHolderForSession exposes it", async () => {
+  test("pty-holder:register stores ancestorPids and ptyHolderForSession exposes them", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
       ws.addEventListener("error", reject, { once: true });
     });
-    ws.send(JSON.stringify({ type: "pty-holder:register", cwd: "/x", pid: 4242, shellPid: 1093 }));
+    ws.send(
+      JSON.stringify({
+        type: "pty-holder:register",
+        cwd: "/x",
+        pid: 4242,
+        ancestorPids: [4242, 4001, 1093],
+      }),
+    );
     // Allow the register to flush through the WS message handler.
     await new Promise((r) => setTimeout(r, 50));
     const holder = server.ptyHolderForSession("s1");
     expect(holder).toBeDefined();
     expect(holder?.cwd).toBe("/x");
     expect(holder?.pid).toBe(4242);
-    expect(holder?.shellPid).toBe(1093);
+    expect(holder?.ancestorPids).toEqual([4242, 4001, 1093]);
     ws.close();
   });
 
-  test("pty-holder:register without shellPid still works (backward compat)", async () => {
+  test("pty-holder:register without ancestorPids still works (backward compat)", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
@@ -409,7 +421,7 @@ describe("daemon HTTP server — pty-holder shellPid registration", () => {
     ws.send(JSON.stringify({ type: "pty-holder:register", cwd: "/x", pid: 4242 }));
     await new Promise((r) => setTimeout(r, 50));
     const holder = server.ptyHolderForSession("s1");
-    expect(holder?.shellPid).toBeUndefined();
+    expect(holder?.ancestorPids).toBeUndefined();
     ws.close();
   });
 });

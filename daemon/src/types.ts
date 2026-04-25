@@ -121,17 +121,22 @@ export type WsCommand =
    * a plugin sends `permission:respond` and no HTTP hook is
    * still held for that session.
    *
-   * `shellPid` is the controlling shell ancestor PID — what
-   * Ghostty's AppleScript dictionary reports on each tab's
-   * `focused terminal`. Used by phase 6 (jump-to-tab) to pick the
-   * right Ghostty tab when the user presses a session slot.
+   * `ancestorPids` is the full process ancestor chain from the
+   * ptyRunner up to (and including) the direct child of Ghostty.
+   * Used by phase 6 (jump-to-tab): Ghostty's AS dictionary reports
+   * `pid of focused terminal` as the foreground process group
+   * leader, which can be ptyRunner / bun / bash / zsh depending on
+   * what's currently running. Daemon matches Ghostty's reported
+   * pid against ANY entry in this list, so it works regardless of
+   * which level Ghostty surfaces.
+   *
    * Optional for backward compat with older ptyRunners.
    */
   | {
       type: "pty-holder:register";
       cwd: string;
       pid: number;
-      shellPid?: number;
+      ancestorPids?: number[];
     };
 
 export const MAX_SESSIONS = 10;
