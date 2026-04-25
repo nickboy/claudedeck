@@ -1,7 +1,7 @@
 import type { ServerWebSocket } from "bun";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
-import type { PermissionDecision, WsCommand, WsEvent } from "./types";
+import type { PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
 
 export interface ServerOptions {
   host: string;
@@ -158,7 +158,11 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         // pty-write wins (Claude receives "1\r" as user keystroke).
         if (cmd.type === "permission:respond") {
           handleCommand(cmd, store);
-          routePtyWrite(cmd, store, ptyHolders);
+          routePtyWrite(
+            { sessionId: cmd.sessionId, decision: cmd.decision, kind: cmd.kind },
+            store,
+            ptyHolders,
+          );
           return;
         }
 
@@ -189,24 +193,29 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
 }
 
 /**
- * Map a plugin permission decision to the keystroke Claude's
+ * Map a plugin permission response to the keystroke Claude's
  * terminal prompt expects. Claude's PreToolUse prompt is:
  *
  *   > 1. Yes
  *     2. Yes, allow <tool> from this project
  *     3. No
  *
- * - allow → "1" (select Yes, proceed once)
- * - deny  → "3" (select No, block)
- * - ask   → no write (let Claude handle the prompt normally)
+ * The plugin sends both `decision` and `kind`:
+ * - kind="always"     → "2\r" (option 2 — adds to project allowlist)
+ * - decision="allow"  → "1\r" (option 1 — single-call allow; covers
+ *                              YES press and any caller that omits kind)
+ * - decision="deny"   → "3\r" (option 3 — block)
+ * - decision="ask"    → null  (let Claude handle the prompt normally)
  *
- * Phase 1 limitation: ALWAYS (plugin key 13) currently arrives here
- * as decision="allow" too, same as YES. Both write "1\r" — works
- * but doesn't get Claude to add the tool to its allow-list for
- * future calls. Phase 2 will add a separate decision kind so
- * ALWAYS can write "2\r".
+ * `kind` is checked before `decision` so a future kind can override
+ * the keystroke independently of the policy decision (e.g. an
+ * ALWAYS-DENY equivalent).
  */
-function decisionToKeystroke(decision: PermissionDecision): string | null {
+function responseToKeystroke(
+  decision: PermissionDecision,
+  kind: PermissionKind | undefined,
+): string | null {
+  if (kind === "always") return "2\r";
   switch (decision) {
     case "allow":
       return "1\r";
@@ -235,11 +244,11 @@ function decisionToKeystroke(decision: PermissionDecision): string | null {
  * the same keystroke" is harmless in practice.
  */
 function routePtyWrite(
-  cmd: { sessionId: string; decision: PermissionDecision },
+  cmd: { sessionId: string; decision: PermissionDecision; kind?: PermissionKind },
   store: StateStore,
   ptyHolders: Map<ServerWebSocket<WsData>, { cwd: string; pid: number }>,
 ): void {
-  const data = decisionToKeystroke(cmd.decision);
+  const data = responseToKeystroke(cmd.decision, cmd.kind);
   if (!data) return;
 
   const session = store.get(cmd.sessionId);
@@ -260,7 +269,7 @@ function routePtyWrite(
   }
   if (sent > 0) {
     console.log(
-      `pty-write sid=${cmd.sessionId.slice(0, 8)} decision=${cmd.decision} holders=${sent} cwd=${targetCwd}`,
+      `pty-write sid=${cmd.sessionId.slice(0, 8)} decision=${cmd.decision} kind=${cmd.kind ?? "-"} holders=${sent} cwd=${targetCwd}`,
     );
   }
 }

@@ -9,6 +9,15 @@ export interface PendingPermission {
 
 export type PermissionDecision = "allow" | "deny" | "ask";
 
+/**
+ * Which Stream Deck Row 2 key the user pressed. Distinguishes the two
+ * "allow" buttons (single-call YES vs project-allowlist ALWAYS) so the
+ * daemon can map them to different keystrokes (`1\r` vs `2\r`) on
+ * Claude's terminal y/n prompt. Optional on the wire for backward
+ * compatibility — older plugin builds that omit it default to YES.
+ */
+export type PermissionKind = "yes" | "no" | "always";
+
 export interface Session {
   sessionId: string;
   cwd: string;
@@ -87,6 +96,14 @@ export type WsCommand =
       sessionId: string;
       decision: PermissionDecision;
       reason?: string;
+      /**
+       * Disambiguates the two "allow" presses. Omitted or "yes" → `1\r`
+       * (single-call). "always" → `2\r` (Claude's option 2: allow tool
+       * from this project). "no" → `3\r`. The decision field is kept
+       * for legacy callers and for non-keystroke uses (state-clearing,
+       * audit logs, future allowlist edits).
+       */
+      kind?: PermissionKind;
     }
   /**
    * PTY-holder → daemon: announce this WS connection is a

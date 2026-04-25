@@ -187,3 +187,111 @@ describe("daemon HTTP server — /ws", () => {
     ws.close();
   });
 });
+
+describe("daemon HTTP server — pty-write keystroke routing", () => {
+  /**
+   * Helper: open a WS as a pty-holder for `cwd`, then a second WS as
+   * the plugin. Returns both plus a promise that resolves with the
+   * first pty-write event the holder receives.
+   */
+  async function setupHolderAndPlugin(cwd: string): Promise<{
+    holder: WebSocket;
+    plugin: WebSocket;
+    nextPtyWrite: Promise<{ data: string; sessionId: string }>;
+  }> {
+    const holder = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      holder.addEventListener("open", () => resolve(), { once: true });
+      holder.addEventListener("error", reject, { once: true });
+    });
+    holder.send(JSON.stringify({ type: "pty-holder:register", cwd, pid: 4242 }));
+
+    const nextPtyWrite = new Promise<{ data: string; sessionId: string }>((resolve) => {
+      holder.addEventListener("message", (e) => {
+        const parsed = JSON.parse(String(e.data)) as {
+          type: string;
+          data?: string;
+          sessionId?: string;
+        };
+        if (
+          parsed.type === "pty-write" &&
+          typeof parsed.data === "string" &&
+          typeof parsed.sessionId === "string"
+        ) {
+          resolve({ data: parsed.data, sessionId: parsed.sessionId });
+        }
+      });
+    });
+
+    const plugin = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      plugin.addEventListener("open", () => resolve(), { once: true });
+      plugin.addEventListener("error", reject, { once: true });
+    });
+
+    return { holder, plugin, nextPtyWrite };
+  }
+
+  test("permission:respond decision=allow sends 1\\r to matching pty-holder", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/p" });
+    await postHook("PreToolUse", { session_id: "s1", tool_name: "Bash", tool_input: {} });
+    const { holder, plugin, nextPtyWrite } = await setupHolderAndPlugin("/p");
+    plugin.send(JSON.stringify({ type: "permission:respond", sessionId: "s1", decision: "allow" }));
+    const ev = await nextPtyWrite;
+    expect(ev.data).toBe("1\r");
+    expect(ev.sessionId).toBe("s1");
+    holder.close();
+    plugin.close();
+  });
+
+  test("permission:respond decision=deny sends 3\\r to matching pty-holder", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/p" });
+    await postHook("PreToolUse", { session_id: "s1", tool_name: "Bash", tool_input: {} });
+    const { holder, plugin, nextPtyWrite } = await setupHolderAndPlugin("/p");
+    plugin.send(JSON.stringify({ type: "permission:respond", sessionId: "s1", decision: "deny" }));
+    const ev = await nextPtyWrite;
+    expect(ev.data).toBe("3\r");
+    holder.close();
+    plugin.close();
+  });
+
+  test("permission:respond kind=always sends 2\\r (option 2: allow future from project)", async () => {
+    // ALWAYS press carries decision="allow" (same as YES) but `kind:"always"`
+    // distinguishes it. Daemon must map kind="always" → "2\r" so Claude's
+    // terminal prompt selects "Yes, allow <tool> from this project" instead
+    // of single-call "Yes" (option 1).
+    await postHook("SessionStart", { session_id: "s1", cwd: "/p" });
+    await postHook("PreToolUse", { session_id: "s1", tool_name: "Bash", tool_input: {} });
+    const { holder, plugin, nextPtyWrite } = await setupHolderAndPlugin("/p");
+    plugin.send(
+      JSON.stringify({
+        type: "permission:respond",
+        sessionId: "s1",
+        decision: "allow",
+        kind: "always",
+      }),
+    );
+    const ev = await nextPtyWrite;
+    expect(ev.data).toBe("2\r");
+    holder.close();
+    plugin.close();
+  });
+
+  test("permission:respond kind=yes still sends 1\\r (explicit yes is same as default)", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/p" });
+    await postHook("PreToolUse", { session_id: "s1", tool_name: "Bash", tool_input: {} });
+    const { holder, plugin, nextPtyWrite } = await setupHolderAndPlugin("/p");
+    plugin.send(
+      JSON.stringify({
+        type: "permission:respond",
+        sessionId: "s1",
+        decision: "allow",
+        kind: "yes",
+      }),
+    );
+    const ev = await nextPtyWrite;
+    expect(ev.data).toBe("1\r");
+    holder.close();
+    plugin.close();
+  });
+});
