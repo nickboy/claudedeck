@@ -137,6 +137,22 @@ export type WsCommand =
       cwd: string;
       pid: number;
       ancestorPids?: number[];
+    }
+  /**
+   * PTY-holder → daemon: announce that the WS connection (already
+   * registered via `pty-holder:register`) belongs to claude session
+   * `sessionId`. Sent by ptyRunner once it detects the new session
+   * file claude creates in `~/.claude/projects/<cwd>/<sid>.jsonl`.
+   *
+   * This gives the daemon a 1:1 sessionId → pty-holder map for
+   * jump-to-tab. Without it, daemon falls back to cwd matching,
+   * which is ambiguous when multiple sessions share a cwd (desktop
+   * Claude Code + claudedeck claude in same project, multi-pane,
+   * etc.) and can jump to the wrong tab.
+   */
+  | {
+      type: "pty-holder:link-session";
+      sessionId: string;
     };
 
 export const MAX_SESSIONS = 10;

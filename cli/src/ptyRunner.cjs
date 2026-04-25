@@ -26,6 +26,7 @@ const { appendFileSync, existsSync, mkdirSync } = require("node:fs");
 const { resolve, join, dirname } = require("node:path");
 const { WebSocket } = require("ws");
 const { resolveAncestorPids } = require("./shellPidResolver.cjs");
+const { watchForNewSession } = require("./claudeProjectWatcher.cjs");
 
 const CLAUDEDECK_DIR = join(homedir(), ".claudedeck");
 try {
@@ -123,6 +124,38 @@ if (process.stdout.isTTY) {
 const ancestorPids = resolveAncestorPids(process.pid);
 clog(`resolved ancestorPids=[${ancestorPids.join(",")}] (own pid=${process.pid})`);
 
+// Once claude starts, it creates `~/.claude/projects/<cwd>/<sid>.jsonl`
+// for the new session. We watch for that file so we can tell the
+// daemon "this pty-holder owns session_id Y", giving the daemon a
+// 1:1 sessionId → pty-holder mapping for jump-to-tab. Without this
+// the daemon would fall back to cwd matching, which jumps to the
+// wrong tab when multiple sessions share a project (e.g. desktop
+// Claude Code + claudedeck claude in same folder).
+//
+// Limitation: claude --resume <id> appends to an existing file
+// rather than creating a new one, so resume sessions won't auto-
+// link. Keystroke routing still works (cwd-based, unchanged); only
+// the cross-app jump falls back to bare activate for resumed sessions.
+let pendingLinkSessionId = null;
+const stopProjectWatcher = watchForNewSession(
+  process.cwd(),
+  (sessionId) => {
+    pendingLinkSessionId = sessionId;
+    if (daemonSocket && daemonSocket.readyState === 1) {
+      try {
+        daemonSocket.send(JSON.stringify({ type: "pty-holder:link-session", sessionId }));
+        clog(`linked sessionId=${sessionId}`);
+        pendingLinkSessionId = null;
+      } catch (err) {
+        clog(`link send failed: ${err?.message}`);
+      }
+    } else {
+      clog(`detected sessionId=${sessionId} but ws not open; queued for next connect`);
+    }
+  },
+  { logger: (msg) => clog(`watcher: ${msg}`) },
+);
+
 // Daemon WS registration so Stream Deck permission presses can
 // translate into keystrokes on the local PTY. Best-effort — if the
 // daemon isn't running, claude still works manually. Reconnects with
@@ -156,6 +189,22 @@ function connectDaemon() {
       clog(
         `ws open + registered cwd=${process.cwd()} pid=${process.pid} ancestorPids=[${ancestorPids.join(",")}]`,
       );
+      // If the project watcher already saw a sessionId before the
+      // socket opened (or before a reconnect completed), flush it now.
+      if (pendingLinkSessionId) {
+        try {
+          daemonSocket.send(
+            JSON.stringify({
+              type: "pty-holder:link-session",
+              sessionId: pendingLinkSessionId,
+            }),
+          );
+          clog(`linked sessionId=${pendingLinkSessionId} (deferred)`);
+          pendingLinkSessionId = null;
+        } catch (err) {
+          clog(`deferred link send failed: ${err?.message}`);
+        }
+      }
     } catch (err) {
       clog(`ws register send failed: ${err?.message}`);
     }
@@ -203,6 +252,9 @@ proc.onExit(({ exitCode, signal }) => {
     if (process.stdout.isTTY) process.stdout.removeListener("resize", onResize);
     // Tell the reconnect loop to stop firing now that we're tearing down.
     wsClosed = true;
+    try {
+      stopProjectWatcher();
+    } catch {}
     try {
       daemonSocket?.close();
     } catch {}

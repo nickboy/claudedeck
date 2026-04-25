@@ -74,6 +74,16 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   >();
   let nextWsId = 1;
 
+  // Explicit sessionId → pty-holder linkage. Populated when a
+  // pty-holder sends `pty-holder:link-session` (ptyRunner does this
+  // after watching `~/.claude/projects/<cwd>/` and detecting the new
+  // <sid>.jsonl file claude creates). Sessions without an entry here
+  // intentionally do NOT participate in jump-to-tab, even if a
+  // pty-holder exists with the same cwd — that fallback caused the
+  // wrong-tab bug for desktop Claude Code sessions sharing a cwd
+  // with a `claudedeck claude` invocation.
+  const sessionToHolder = new Map<string, ServerWebSocket<WsData>>();
+
   const broadcast = (event: WsEvent): void => {
     const line = JSON.stringify(event);
     for (const ws of sockets) ws.send(line);
@@ -81,13 +91,11 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
 
   // Hoisted so the WS message handler (defined inside Bun.serve, below)
   // can call this on session:jump without a forward reference.
+  // Strict linkage only — no cwd fallback. See sessionToHolder comment.
   const ptyHolderForSession = (sessionId: string): PtyHolderInfo | undefined => {
-    const session = store.get(sessionId);
-    if (!session?.cwd) return undefined;
-    for (const meta of ptyHolders.values()) {
-      if (meta.cwd === session.cwd) return meta;
-    }
-    return undefined;
+    const ws = sessionToHolder.get(sessionId);
+    if (!ws) return undefined;
+    return ptyHolders.get(ws);
   };
 
   store.on("event", (event: WsEvent) => broadcast(event));
@@ -203,6 +211,19 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           return;
         }
 
+        if (cmd.type === "pty-holder:link-session") {
+          // Only honour the link if this WS is already registered as
+          // a pty-holder; ignore otherwise so a random plugin can't
+          // spoof a session-to-holder binding.
+          if (ptyHolders.has(ws)) {
+            sessionToHolder.set(cmd.sessionId, ws);
+            console.log(
+              `ws-cmd pty-holder:link-session sid=${cmd.sessionId.slice(0, 8)} id=${ws.data.id}`,
+            );
+          }
+          return;
+        }
+
         // Plugin permission:respond — run existing logic (writes the
         // hookSpecificOutput body to the held HTTP response), THEN
         // additionally route a `pty-write` to any PTY holder whose
@@ -243,6 +264,12 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
       close(ws) {
         sockets.delete(ws);
         ptyHolders.delete(ws);
+        // Drop any session linkages owned by the closed socket so a
+        // future session:jump for those ids doesn't return a dead
+        // holder.
+        for (const [sid, holderWs] of sessionToHolder.entries()) {
+          if (holderWs === ws) sessionToHolder.delete(sid);
+        }
         console.log(`ws close id=${ws.data.id} (${sockets.size} remaining)`);
       },
     },
