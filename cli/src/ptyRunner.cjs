@@ -25,7 +25,7 @@ const { homedir } = require("node:os");
 const { appendFileSync, existsSync, mkdirSync } = require("node:fs");
 const { resolve, join, dirname } = require("node:path");
 const { WebSocket } = require("ws");
-const { resolveShellPid } = require("./shellPidResolver.cjs");
+const { resolveAncestorPids } = require("./shellPidResolver.cjs");
 
 const CLAUDEDECK_DIR = join(homedir(), ".claudedeck");
 try {
@@ -113,14 +113,15 @@ if (process.stdout.isTTY) {
   process.stdout.on("resize", onResize);
 }
 
-// Compute the controlling shell PID once at startup — what Ghostty's
-// AppleScript dictionary reports as `pid` of each tab's focused
-// terminal. Used by phase 6 jump-to-tab so daemon can pick the
-// right Ghostty tab. Walks the ancestor chain via /bin/ps until a
-// process whose parent is Ghostty is found; falls back to ptyRunner's
-// own pid if Ghostty isn't an ancestor (e.g. invoked under tmux/SSH).
-const shellPid = resolveShellPid(process.pid);
-clog(`resolved shellPid=${shellPid} (own pid=${process.pid})`);
+// Compute every ancestor PID once at startup — Ghostty's AS
+// dictionary reports `pid of focused terminal` as the FOREGROUND
+// process group leader of the tab, which depending on what's running
+// can be bun (when claudedeck claude is in foreground), bash (older
+// wrapper), or zsh (idle). We can't predict which level Ghostty will
+// report, so we send the whole chain and let the daemon match
+// against any of them. Used by phase 6 jump-to-tab.
+const ancestorPids = resolveAncestorPids(process.pid);
+clog(`resolved ancestorPids=[${ancestorPids.join(",")}] (own pid=${process.pid})`);
 
 // Daemon WS registration so Stream Deck permission presses can
 // translate into keystrokes on the local PTY. Best-effort — if the
@@ -149,10 +150,12 @@ function connectDaemon() {
           type: "pty-holder:register",
           cwd: process.cwd(),
           pid: process.pid,
-          shellPid,
+          ancestorPids,
         }),
       );
-      clog(`ws open + registered cwd=${process.cwd()} pid=${process.pid} shellPid=${shellPid}`);
+      clog(
+        `ws open + registered cwd=${process.cwd()} pid=${process.pid} ancestorPids=[${ancestorPids.join(",")}]`,
+      );
     } catch (err) {
       clog(`ws register send failed: ${err?.message}`);
     }

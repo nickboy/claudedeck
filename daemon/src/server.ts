@@ -11,20 +11,27 @@ export interface ServerOptions {
   store: StateStore;
   version?: string;
   /**
-   * Side-effect invoked when a plugin sends `session:jump` — should
-   * activate Ghostty and select the tab whose controlling shell PID
-   * equals the argument. Defaults to `runGhosttyFocus` (osascript
-   * spawn). Tests inject a stub to verify the command was dispatched
-   * with the correct shellPid without running osascript.
+   * Side-effect invoked when a plugin sends `session:jump`. Receives
+   * the full ancestor PID chain that ptyRunner captured for the
+   * session — the daemon's AS impl tries each one against Ghostty's
+   * reported terminal pid so we work regardless of which level
+   * Ghostty surfaces. Defaults to `runGhosttyFocus` (osascript spawn).
+   * Tests inject a stub to assert the chain was forwarded correctly
+   * without spawning osascript.
    */
-  focusGhostty?: (shellPid: number | undefined) => void;
+  focusGhostty?: (ancestorPids: number[] | undefined) => void;
 }
 
 export interface PtyHolderInfo {
   cwd: string;
   pid: number;
-  /** Controlling shell PID — what Ghostty's AS dictionary reports per tab. */
-  shellPid?: number;
+  /**
+   * Full ancestor chain from ptyRunner up to (and including) the
+   * direct child of Ghostty. The daemon's session:jump tries each
+   * pid in turn against Ghostty's `pid of focused terminal` so we
+   * don't depend on knowing exactly which level Ghostty reports.
+   */
+  ancestorPids?: number[];
 }
 
 export interface DaemonServer {
@@ -63,7 +70,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   // (belt-and-suspenders alongside the hookSpecificOutput response).
   const ptyHolders = new Map<
     ServerWebSocket<WsData>,
-    { cwd: string; pid: number; shellPid?: number }
+    { cwd: string; pid: number; ancestorPids?: number[] }
   >();
   let nextWsId = 1;
 
@@ -185,9 +192,13 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         // matches Ghostty's AppleScript-reported terminal pid for
         // phase 6 jump-to-tab.
         if (cmd.type === "pty-holder:register") {
-          ptyHolders.set(ws, { cwd: cmd.cwd, pid: cmd.pid, shellPid: cmd.shellPid });
+          ptyHolders.set(ws, {
+            cwd: cmd.cwd,
+            pid: cmd.pid,
+            ancestorPids: cmd.ancestorPids,
+          });
           console.log(
-            `ws-cmd pty-holder:register id=${ws.data.id} cwd=${cmd.cwd} pid=${cmd.pid} shellPid=${cmd.shellPid ?? "-"}`,
+            `ws-cmd pty-holder:register id=${ws.data.id} cwd=${cmd.cwd} pid=${cmd.pid} ancestorPids=[${(cmd.ancestorPids ?? []).join(",")}]`,
           );
           return;
         }
@@ -221,9 +232,9 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         if (cmd.type === "session:jump") {
           const holder = ptyHolderForSession(cmd.sessionId);
           console.log(
-            `ws-cmd session:jump sid=${cmd.sessionId.slice(0, 8)} shellPid=${holder?.shellPid ?? "-"}`,
+            `ws-cmd session:jump sid=${cmd.sessionId.slice(0, 8)} ancestorPids=[${(holder?.ancestorPids ?? []).join(",")}]`,
           );
-          focusGhostty(holder?.shellPid);
+          focusGhostty(holder?.ancestorPids);
           return;
         }
 
