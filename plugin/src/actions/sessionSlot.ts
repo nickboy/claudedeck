@@ -173,5 +173,11 @@ export class SessionSlotAction extends SingletonAction {
     const session = this.deps.manager.sessionAt(slot);
     if (!session) return;
     this.deps.bridge.send({ type: "session:focus", sessionId: session.sessionId });
+    // session:jump is a separate command (pure side-effect on the
+    // daemon) so the user pressing a slot from any other app — Chrome,
+    // Slack, whatever — gets Ghostty foregrounded AND the right tab
+    // selected. session:focus alone only updates plugin-internal
+    // focus state and wouldn't move the macOS focus.
+    this.deps.bridge.send({ type: "session:jump", sessionId: session.sessionId });
   }
 }

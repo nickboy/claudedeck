@@ -296,6 +296,81 @@ describe("daemon HTTP server — pty-write keystroke routing", () => {
   });
 });
 
+describe("daemon HTTP server — session:jump → focusGhostty", () => {
+  /**
+   * Override the per-test server with one that captures focusGhostty
+   * calls so we can assert on the shellPid the daemon picks without
+   * actually spawning osascript.
+   */
+  let focusCalls: Array<number | undefined> = [];
+
+  beforeEach(async () => {
+    focusCalls = [];
+    await server.close();
+    server = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      store,
+      focusGhostty: (shellPid) => focusCalls.push(shellPid),
+    });
+    base = `http://127.0.0.1:${server.port}`;
+  });
+
+  test("session:jump on a registered session forwards the holder's shellPid", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
+    const holder = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      holder.addEventListener("open", () => resolve(), { once: true });
+      holder.addEventListener("error", reject, { once: true });
+    });
+    holder.send(
+      JSON.stringify({ type: "pty-holder:register", cwd: "/proj-a", pid: 4242, shellPid: 1093 }),
+    );
+    await new Promise((r) => setTimeout(r, 50));
+
+    const plugin = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      plugin.addEventListener("open", () => resolve(), { once: true });
+      plugin.addEventListener("error", reject, { once: true });
+    });
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(focusCalls).toEqual([1093]);
+    holder.close();
+    plugin.close();
+  });
+
+  test("session:jump with no matching pty-holder still calls focuser with undefined (activate-only)", async () => {
+    // Session exists but no pty-holder is registered for its cwd.
+    // We still want to bring Ghostty forward so the user lands on it
+    // even if we can't pick the exact tab.
+    await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
+    const plugin = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      plugin.addEventListener("open", () => resolve(), { once: true });
+      plugin.addEventListener("error", reject, { once: true });
+    });
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(focusCalls).toEqual([undefined]);
+    plugin.close();
+  });
+
+  test("session:jump for an unknown session calls focuser with undefined (graceful)", async () => {
+    const plugin = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      plugin.addEventListener("open", () => resolve(), { once: true });
+      plugin.addEventListener("error", reject, { once: true });
+    });
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "does-not-exist" }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(focusCalls).toEqual([undefined]);
+    plugin.close();
+  });
+});
+
 describe("daemon HTTP server — pty-holder shellPid registration", () => {
   test("ptyHolderForSession returns undefined when no holder registered", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
