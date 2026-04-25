@@ -139,6 +139,139 @@ working state. He's been blocked on this feature; plan must prioritise
 
 **Effort:** ~1–2 h.
 
+### Phase 6 — Jump to Ghostty tab on slot press (Case A: local Mac only)
+
+**Goal**: User in Chrome / Slack / anywhere — Stream Deck slot lights
+up "permission pending on session X", press it → Ghostty activates AND
+the right tab is in focus. Zero keyboard ⌘-Tab hunt.
+
+**Scope is LOCAL ONLY.** Remote-SSH'd Claude (Case B) is deferred to a
+future phase — see `docs/2026-04-21-jump-to-tab-feasibility.md` §Case B
+for the autossh path when Nick wants it.
+
+**Verified constraint** (per `docs/2026-04-21-jump-to-tab-feasibility.md`):
+Ghostty nightly at commit `880a599d6` has **no** `GHOSTTY_SURFACE_ID`
+env var, no `ghostty://` URL scheme. The present-surface RFC #10603
+is unmerged. AppleScript over the 1.3 dictionary is the only viable
+focus mechanism today. Pin Ghostty version in CLAUDE.md.
+
+#### 6.0 — Spike findings (2026-04-25): pivot to PID matching
+
+OSC 2 title-tagging is **not the path**. Investigation found:
+
+1. **OMZ termsupport.zsh is loaded via zinit** in Nick's `~/.zshrc`
+   (`zinit snippet OMZ::lib/termsupport.zsh`), which installs precmd
+   and preexec hooks that overwrite OSC 2 every prompt redraw on
+   `xterm-ghostty`.
+2. **Claude Code itself sets the title** to its session indicator
+   (e.g. `⠂ claudedeck-phase-0-scaffold`), so even after the outer
+   zsh is suspended, our marker would be overwritten by Claude.
+
+**But the AS dictionary is richer than expected.** A Ghostty tab's
+`focused terminal` exposes:
+
+```
+tty:/dev/ttys001
+id:B92D49D9-1735-4A22-9CDD-752DCB6B4ED9     ← Ghostty surface UUID
+name:nickboy@MacBookPro:~/...                ← (clobbered title)
+class:terminal
+pid:1093                                     ← controlling shell PID
+working directory:/Users/nickboy/...
+```
+
+That `pid` is exactly what we need. **Match by process tree, not by
+title:** ptyRunner records its own PID and its shell-ancestor PID at
+startup; daemon enumerates Ghostty terminals, picks the one whose
+`pid` equals (or is an ancestor of) ptyRunner's PID. Reliable and
+race-free regardless of which TUI sets the title.
+
+#### 6.1 — Capture shell PID + write to registry
+
+In `cli/src/ptyRunner.cjs` startup:
+
+1. Walk own ancestor chain via `/bin/ps -o ppid=,comm= -p <pid>` until
+   the comm matches the shell binary (zsh / bash / fish) — that PID is
+   the one Ghostty's AS dictionary reports.
+2. Capture in registry alongside `pid, cwd`:
+   ```json
+   {
+     "pid": 56789,
+     "shellPid": 1093,
+     "cwd": "/Users/nickboy/workspace/claudedeck",
+     "claudeSessionId": "abc..."
+   }
+   ```
+
+Phase 2 already plans the registry; phase 6 just adds the `shellPid`
+field.
+
+#### 6.2 — Daemon AppleScript focus path
+
+Add `daemon/src/ghosttyFocus.ts`:
+
+```ts
+import { spawn } from "node:child_process";
+
+export function focusGhosttyTab(shellPid: number): void {
+  const script = `
+    tell application "Ghostty"
+      activate
+      repeat with w in windows
+        repeat with t in tabs of w
+          if pid of (focused terminal of t) is ${shellPid} then
+            set selected of t to true
+            return
+          end if
+        end repeat
+      end repeat
+    end tell
+  `;
+  spawn("osascript", ["-e", script], { detached: true, stdio: "ignore" });
+}
+```
+
+If no matching tab is found (terminal closed, etc.), the activate step
+already succeeded so user lands on Ghostty foreground; that's the
+graceful fallback.
+
+#### 6.3 — Wire into plugin slot press
+
+- Add `session:jump` to `WsCommand` (distinct from `session:focus`).
+- Plugin's `SessionSlotAction.onKeyDown` sends both:
+  - `session:focus` (existing — internal plugin state).
+  - `session:jump` (new — daemon side-effect).
+- Daemon `handleCommand` for `session:jump`:
+  - Look up session_id in registry → `shellPid`.
+  - Call `focusGhosttyTab(shellPid)`.
+  - Always succeeds at the activate step; tab match is best-effort.
+
+#### 6.4 — Disambiguation by process tree, not by cwd
+
+Two `claudedeck claude` in the same repo no longer collide because the
+shellPid uniquely identifies the Ghostty tab.
+
+**Dependencies:** Phase 2's session registry (need persistent metadata
+to look up marker by session_id when plugin sends `session:jump`).
+
+**Confidence**: 80% **after** 6.0 confirms title persistence. Drops to
+~60% if we end up needing the prompt-redraw mitigation; still
+shippable. Ultimate fallback (just `activate Ghostty`, no tab match)
+is 100% — even worst case we deliver some value.
+
+**Effort**: 2 h implementation + 30 min testing (multiple Ghostty
+windows, tabs in different spaces, Ghostty not running). Spike is done.
+
+**Confidence: ~90%** — PID matching is more reliable than the OSC
+approach we'd originally planned. AppleScript dictionary already
+verified to expose `pid` per terminal.
+
+**What NOT to do in this phase:**
+- No OSC 2 / OSC 1 title-tagging — gets clobbered by OMZ + Claude.
+- No `$GHOSTTY_*` env var dependency — they don't exist on Nick's build.
+- No yabai / aerospace path — adds dependency for marginal gain.
+- No `ghostty://` URL scheme — RFC unmerged.
+- No remote / SSH support — that's a separate phase, see Case B.
+
 ## Risks and tradeoffs
 
 - **Phase 1 has dual code paths** (per-session bridge AND global
