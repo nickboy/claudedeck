@@ -348,63 +348,34 @@ describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
     plugin.close();
   });
 
-  test("unlinked session in a cwd that has an unrelated pty-holder → claude-app (no hijack)", async () => {
-    // The wrong-tab-hijack case: a Claude.app desktop conversation
-    // shares a project cwd with a `claudedeck claude` running in
-    // Ghostty for a different session. Pressing the desktop session's
-    // slot must NOT jump to that unrelated Ghostty tab — the
-    // conversation lives in Claude.app, which is where the press
-    // should take the user.
-    await postHook("SessionStart", { session_id: "desktop-session", cwd: "/proj-a" });
-    const unrelatedHolder = await openSocket();
-    unrelatedHolder.send(
-      JSON.stringify({
-        type: "pty-holder:register",
-        cwd: "/proj-a",
-        pid: 4242,
-        ancestorPids: [4242, 4001, 1093],
-      }),
-    );
-    // NO link-session — holder is for a different session that
-    // happens to share cwd.
-    await new Promise((r) => setTimeout(r, 50));
-
-    const plugin = await openSocket();
-    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "desktop-session" }));
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(focusCalls).toEqual([{ kind: "claude-app" }]);
-    unrelatedHolder.close();
-    plugin.close();
-  });
-
-  test("no pty-holder for cwd → claude-app (desktop conversation)", async () => {
-    // Session exists in the store (its hooks fired) but no `claudedeck
-    // claude` runs in that cwd at all. That's the Claude.app desktop
-    // conversation case. Press slot → activate Claude.app.
-    await postHook("SessionStart", { session_id: "desk", cwd: "/some/where" });
-    const plugin = await openSocket();
-    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "desk" }));
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(focusCalls).toEqual([{ kind: "claude-app" }]);
-    plugin.close();
-  });
-
-  test("unknown session → claude-app (graceful default)", async () => {
+  test("unlinked session falls back to bare Ghostty activate (empty ancestorPids)", async () => {
+    // Plugin filters unlinked sessions out of slots, so they shouldn't
+    // even be pressable. But if a stray session:jump arrives (race
+    // between unlink and press), we still route to Ghostty — empty
+    // ancestorPids = bare activate at the AS level, no tab pick.
+    await postHook("SessionStart", { session_id: "ghost", cwd: "/proj-a" });
     const plugin = await openSocket();
     plugin.send(JSON.stringify({ type: "session:jump", sessionId: "ghost" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(focusCalls).toEqual([{ kind: "claude-app" }]);
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [] }]);
+    plugin.close();
+  });
+
+  test("unknown session → bare Ghostty activate (graceful default)", async () => {
+    const plugin = await openSocket();
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "phantom" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [] }]);
     plugin.close();
   });
 
   test("link-session from a non-pty-holder ws is ignored (spoof guard)", async () => {
     // A plugin (not registered as a pty-holder) tries to claim session
     // s1. Daemon must drop the link; subsequent session:jump for s1
-    // should NOT see a linked holder. With no holder registered for the
-    // cwd at all, the routing falls through to claude-app.
+    // should NOT see a linked holder. Routing falls through to bare
+    // Ghostty activate.
     await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
     const plugin = await openSocket();
     plugin.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "s1" }));
@@ -412,7 +383,7 @@ describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
 
     plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
     await new Promise((r) => setTimeout(r, 50));
-    expect(focusCalls).toEqual([{ kind: "claude-app" }]);
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [] }]);
     plugin.close();
   });
 
@@ -437,8 +408,8 @@ describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
     plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    // Holder gone → no link AND no cwd holder anymore → claude-app.
-    expect(focusCalls).toEqual([{ kind: "claude-app" }]);
+    // Holder gone → no link → bare Ghostty activate.
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [] }]);
     plugin.close();
   });
 });

@@ -34,6 +34,16 @@ export interface SessionSnapshot {
   startedAt: number;
   lastActivityAt: number;
   hasPendingPermission: boolean;
+  /**
+   * True when the daemon has received a `pty-holder:link-session` for
+   * this sessionId — i.e., a `claudedeck claude` running in Ghostty
+   * has claimed it. Plugin uses this to filter slots: only sessions
+   * actually running in Ghostty get a Stream Deck slot. Sessions
+   * known to the daemon (via hooks) but never linked are typically
+   * Claude.app desktop conversations, which the user has explicitly
+   * said should NOT appear on Stream Deck.
+   */
+  linked: boolean;
 }
 
 export interface PendingPermissionSnapshot {

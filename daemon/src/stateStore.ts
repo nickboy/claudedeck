@@ -140,5 +140,10 @@ function snapshot(s: Session): SessionSnapshot {
     startedAt: s.startedAt,
     lastActivityAt: s.lastActivityAt,
     hasPendingPermission: Boolean(s.pendingPermission),
+    // Default to unlinked. server.ts is the only thing with the
+    // pty-holder linkage info; it overwrites this field before any
+    // session:update event leaves the daemon. The default keeps the
+    // type safe for callers that touch the store directly (tests).
+    linked: false,
   };
 }

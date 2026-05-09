@@ -35,34 +35,11 @@ describe("buildAppleScript — ghostty-tab", () => {
     const b = buildAppleScript({ kind: "ghostty-tab", ancestorPids: [1, 2, 3] });
     expect(a).toBe(b);
   });
-});
 
-describe("buildAppleScript — ghostty-bare", () => {
-  test("activates Ghostty with no menu click", () => {
-    const script = buildAppleScript({ kind: "ghostty-bare" });
-    expect(script).toBe('tell application "Ghostty" to activate');
-  });
-});
-
-describe("buildAppleScript — claude-app", () => {
-  test("activates Claude.app", () => {
-    const script = buildAppleScript({ kind: "claude-app" });
-    expect(script).toBe('tell application "Claude" to activate');
-  });
-
-  test("doesn't reference Ghostty at all", () => {
-    const script = buildAppleScript({ kind: "claude-app" });
-    expect(script).not.toContain("Ghostty");
-    expect(script).not.toContain("System Events");
-  });
-});
-
-describe("buildAppleScript — exhaustiveness", () => {
-  test("every JumpTarget kind produces a non-empty AS string", () => {
+  test("every JumpTarget produces a non-empty AS string", () => {
     const targets: JumpTarget[] = [
       { kind: "ghostty-tab", ancestorPids: [123] },
-      { kind: "ghostty-bare" },
-      { kind: "claude-app" },
+      { kind: "ghostty-tab", ancestorPids: [] },
     ];
     for (const t of targets) {
       const s = buildAppleScript(t);

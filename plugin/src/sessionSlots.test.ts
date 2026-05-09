@@ -13,6 +13,7 @@ const makeSnap = (
   startedAt: lastActivityAt,
   lastActivityAt,
   hasPendingPermission: false,
+  linked: true,
   ...overrides,
 });
 

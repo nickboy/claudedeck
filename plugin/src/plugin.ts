@@ -48,7 +48,6 @@ import type {
   SessionSnapshot,
   WsEvent,
 } from "../../daemon/src/types";
-import { activateClaudeApp, renderClaudeAppLauncher } from "./actions/claudeAppLauncher";
 import { type MenuView, renderMenu } from "./actions/menu";
 import {
   PERMISSION_DECISION,
@@ -186,27 +185,6 @@ class PlanUsageAction extends SingletonAction {
   }
 }
 
-// ─── Claude.app launcher ─────────────────────────────────────────────
-//
-// Stand-alone key (no session, no daemon) that activates the Anthropic
-// Claude desktop app. Lets the user always have a one-press way to
-// reach Claude.app — independent of whether any current session slot
-// happens to route there. User drags this onto whichever Stream Deck
-// position they like via the Elgato app's UI.
-
-@action({ UUID: "com.nickboy.claudedeck.claude-app" })
-class ClaudeAppLauncherAction extends SingletonAction {
-  override async onWillAppear(ev: WillAppearEvent): Promise<void> {
-    const { title } = renderClaudeAppLauncher();
-    await ev.action.setTitle(title);
-  }
-
-  override async onKeyDown(_ev: KeyDownEvent): Promise<void> {
-    plog("keyDown claude-app");
-    activateClaudeApp();
-  }
-}
-
 // ─── Menu (key 15) ───────────────────────────────────────────────────
 
 @action({ UUID: "com.nickboy.claudedeck.menu" })
@@ -246,7 +224,6 @@ const permissionActions = [
 ];
 const planUsageAction = new PlanUsageAction();
 const menuAction = new MenuAction();
-const claudeAppLauncherAction = new ClaudeAppLauncherAction();
 
 async function repaintPermissions(): Promise<void> {
   const target = currentPending();
@@ -332,6 +309,26 @@ bridge.on("event", async (event: WsEvent) => {
     }
     case "session:update": {
       const session = (event as { session: SessionSnapshot }).session;
+      // Filter: only sessions linked to a `claudedeck claude` running
+      // in Ghostty get a slot. Unlinked sessions (Claude.app desktop
+      // conversations) stay invisible to the Stream Deck — ClaudeDeck
+      // is intentionally Ghostty-only by user preference.
+      if (!session.linked) {
+        if (slotManager.sessionAt(0) /* any non-undefined check */) {
+          // No-op for unknown ids; slotManager.remove is idempotent.
+        }
+        slotManager.remove(session.sessionId);
+        if (pendingBySession.delete(session.sessionId)) {
+          await repaintPermissions();
+        }
+        if (session.sessionId === focusedSessionId) {
+          focusedSessionId = undefined;
+          await repaintPermissions();
+        }
+        await repaintSlots();
+        await repaintMenu();
+        return;
+      }
       slotManager.upsert(session);
       // Snapshot's hasPendingPermission is authoritative: if the
       // daemon has cleared a permission (via WS respond, PostToolUse,
@@ -431,7 +428,6 @@ streamDeck.actions.registerAction(sessionSlotAction);
 for (const inst of permissionActions) streamDeck.actions.registerAction(inst);
 streamDeck.actions.registerAction(planUsageAction);
 streamDeck.actions.registerAction(menuAction);
-streamDeck.actions.registerAction(claudeAppLauncherAction);
 
 // Profile ships in the .sdPlugin bundle as ClaudeDeck.streamDeckProfile
 // and is imported on plugin install (declared in manifest.json's

@@ -1,32 +1,20 @@
 import { spawn } from "node:child_process";
 
 /**
- * Where a session:jump press should land. Computed by the daemon
- * before invoking the focuser:
+ * Where a session:jump press should land. Always Ghostty — ClaudeDeck
+ * only manages Ghostty terminal sessions. Slots for non-Ghostty
+ * sessions (Claude.app desktop conversations) are filtered client-
+ * side by the plugin so they never reach this code.
  *
- * - `ghostty-tab`: we know exactly which Ghostty tab to surface
- *   (the session's pty-holder linked itself via `pty-holder:link-session`
- *   and reported `ancestorPids`). Activate Ghostty + click the
- *   matching tab in the Window menu.
+ * - `ghostty-tab` with non-empty `ancestorPids`: activate Ghostty +
+ *   click the matching tab in the Window menu (pid match against
+ *   `focused terminal` of each tab).
  *
- * - `ghostty-bare`: the session is running in *some* Ghostty tab
- *   (a pty-holder for its cwd is registered) but we couldn't
- *   identify which one — typically `claudedeck claude --resume`
- *   where claude appended to an existing jsonl rather than
- *   creating one, so the watcher couldn't auto-link. Activate
- *   Ghostty without picking a tab; user lands on whatever was
- *   last frontmost.
- *
- * - `claude-app`: no pty-holder for the session's cwd. Almost
- *   certainly a Claude.app desktop conversation (or a session
- *   started outside `claudedeck claude`). Activate Claude.app —
- *   user lands on the last-active conversation, which is what
- *   they were working on.
+ * - `ghostty-tab` with empty `ancestorPids`: bare activate, no tab
+ *   pick. Fallback for the rare case the daemon dispatched a jump
+ *   for a slot that lost its linkage between display and press.
  */
-export type JumpTarget =
-  | { kind: "ghostty-tab"; ancestorPids: number[] }
-  | { kind: "ghostty-bare" }
-  | { kind: "claude-app" };
+export type JumpTarget = { kind: "ghostty-tab"; ancestorPids: number[] };
 
 /**
  * Build the AppleScript for a given jump target.
@@ -49,18 +37,12 @@ export type JumpTarget =
  * Window menu is the only way to programmatically pick a tab.
  */
 export function buildAppleScript(target: JumpTarget): string {
-  switch (target.kind) {
-    case "claude-app":
-      return 'tell application "Claude" to activate';
-    case "ghostty-bare":
-      return 'tell application "Ghostty" to activate';
-    case "ghostty-tab": {
-      const validPids = target.ancestorPids.filter((p) => Number.isInteger(p) && p > 0);
-      if (validPids.length === 0) {
-        return 'tell application "Ghostty" to activate';
-      }
-      const asList = `{${validPids.join(", ")}}`;
-      return `tell application "Ghostty"
+  const validPids = target.ancestorPids.filter((p) => Number.isInteger(p) && p > 0);
+  if (validPids.length === 0) {
+    return 'tell application "Ghostty" to activate';
+  }
+  const asList = `{${validPids.join(", ")}}`;
+  return `tell application "Ghostty"
   activate
   set targetName to ""
   repeat with w in windows
@@ -85,8 +67,6 @@ if targetName is not "" then
     end tell
   end tell
 end if`;
-    }
-  }
 }
 
 /**

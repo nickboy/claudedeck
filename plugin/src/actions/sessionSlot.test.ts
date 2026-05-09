@@ -14,6 +14,7 @@ const makeSnap = (overrides: Partial<SessionSnapshot> = {}): SessionSnapshot => 
   startedAt: 100,
   lastActivityAt: 200,
   hasPendingPermission: false,
+  linked: true,
   ...overrides,
 });
 
