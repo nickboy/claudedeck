@@ -101,26 +101,27 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
     return ptyHolders.get(ws);
   };
 
-  // Used by session:jump's 3-tier routing: tells us whether *any*
-  // pty-holder is registered for this session's cwd, even if not
-  // explicitly linked. Lets us pick `ghostty-bare` (Ghostty foreground,
-  // no specific tab) over `claude-app` for resumed-session edge cases.
-  const sessionHasPtyHolderInCwd = (sessionId: string): boolean => {
-    const session = store.get(sessionId);
-    if (!session?.cwd) return false;
-    for (const meta of ptyHolders.values()) {
-      if (meta.cwd === session.cwd) return true;
-    }
-    return false;
-  };
-
+  // Strict 2-tier routing: only sessions explicitly linked to a
+  // pty-holder go to Ghostty; everything else routes to Claude.app.
+  //
+  // Earlier code had a `ghostty-bare` middle tier that fired when the
+  // session's cwd had any pty-holder registered, intended to cover
+  // `claudedeck claude --resume` cases where the watcher couldn't
+  // auto-link. But that mis-routed the much more common case where
+  // a Claude.app desktop conversation shares a project cwd with a
+  // `claudedeck claude` running in Ghostty — pressing the desktop
+  // session's slot would jump to Ghostty, "hijacked" by the unrelated
+  // ptyRunner in the same cwd. Strict routing always sends those to
+  // Claude.app, where the conversation actually lives.
+  //
+  // Resume-without-link is now the rare case (watcher's mtime fix
+  // catches most resumes); when it does miss, the user lands on
+  // Claude.app and can ⌘-Tab to Ghostty manually — annoying but
+  // safe, vs. landing on the wrong app entirely.
   const computeJumpTarget = (sessionId: string): JumpTarget => {
     const linked = ptyHolderForSession(sessionId);
     if (linked?.ancestorPids?.length) {
       return { kind: "ghostty-tab", ancestorPids: linked.ancestorPids };
-    }
-    if (sessionHasPtyHolderInCwd(sessionId)) {
-      return { kind: "ghostty-bare" };
     }
     return { kind: "claude-app" };
   };

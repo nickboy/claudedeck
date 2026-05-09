@@ -348,14 +348,16 @@ describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
     plugin.close();
   });
 
-  test("unlinked but cwd has a pty-holder → ghostty-bare (resume case)", async () => {
-    // A pty-holder is registered for /proj-a (e.g. another claudedeck
-    // claude --resume that didn't auto-link). Pressing slot for a
-    // *different* session that shares the cwd lands on bare Ghostty
-    // activate — better than guessing a tab, but still in the right app.
-    await postHook("SessionStart", { session_id: "resumed", cwd: "/proj-a" });
-    const holder = await openSocket();
-    holder.send(
+  test("unlinked session in a cwd that has an unrelated pty-holder → claude-app (no hijack)", async () => {
+    // The wrong-tab-hijack case: a Claude.app desktop conversation
+    // shares a project cwd with a `claudedeck claude` running in
+    // Ghostty for a different session. Pressing the desktop session's
+    // slot must NOT jump to that unrelated Ghostty tab — the
+    // conversation lives in Claude.app, which is where the press
+    // should take the user.
+    await postHook("SessionStart", { session_id: "desktop-session", cwd: "/proj-a" });
+    const unrelatedHolder = await openSocket();
+    unrelatedHolder.send(
       JSON.stringify({
         type: "pty-holder:register",
         cwd: "/proj-a",
@@ -363,15 +365,16 @@ describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
         ancestorPids: [4242, 4001, 1093],
       }),
     );
-    // NO link-session — holder is unidentified per session.
+    // NO link-session — holder is for a different session that
+    // happens to share cwd.
     await new Promise((r) => setTimeout(r, 50));
 
     const plugin = await openSocket();
-    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "resumed" }));
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "desktop-session" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(focusCalls).toEqual([{ kind: "ghostty-bare" }]);
-    holder.close();
+    expect(focusCalls).toEqual([{ kind: "claude-app" }]);
+    unrelatedHolder.close();
     plugin.close();
   });
 
