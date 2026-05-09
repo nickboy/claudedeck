@@ -58,15 +58,26 @@ export function buildAppleScript(target: JumpTarget): string {
   end repeat
 end tell
 
-if targetName is not "" then
-  tell application "System Events"
-    tell process "ghostty"
-      try
-        click menu item targetName of menu "Window" of menu bar 1
-      end try
-    end tell
+if targetName is "" then
+  return "no match"
+end if
+
+-- Wait for Ghostty to actually become frontmost before clicking
+-- its menu. \`activate\` returns immediately; AppKit may take a few
+-- frames to focus the app, and clicking the Window menu before
+-- then hits a stale UI tree (silent no-op even though SE is
+-- accessible). 200ms covers a slow-switch worst case.
+delay 0.2
+tell application "System Events"
+  tell process "ghostty"
+    try
+      click menu item targetName of menu "Window" of menu bar 1
+      return "click ok: " & targetName
+    on error errMsg number errNum
+      return "click error " & errNum & ": " & errMsg
+    end try
   end tell
-end if`;
+end tell`;
 }
 
 /**
@@ -83,7 +94,11 @@ export function runJump(target: JumpTarget): void {
   try {
     const proc = spawn("osascript", ["-e", script], {
       detached: true,
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    proc.stdout?.on("data", (chunk) => {
+      const msg = chunk.toString().trim();
+      if (msg) console.log(`osascript: ${msg}`);
     });
     proc.stderr?.on("data", (chunk) => {
       const msg = chunk.toString().trim();

@@ -14,6 +14,44 @@ async function main(): Promise<void> {
   const running = await bootstrap({ configPath, version });
   console.log(`claudedeck daemon listening on http://127.0.0.1:${running.port}`);
 
+  // One-shot self-test: probe whether macOS Accessibility allows this
+  // process to drive System Events. The session:jump path needs SE to
+  // click Window-menu items in Ghostty; without permission those clicks
+  // silently no-op (no AS error, no stderr) and "press slot → only
+  // jumps to Ghostty, not to the right tab" is the symptom. Logging
+  // the result on every start gives the user a clear yes/no signal in
+  // ~/.claudedeck/daemon.log.
+  void (async () => {
+    const { spawn } = await import("node:child_process");
+    const proc = spawn(
+      "osascript",
+      ["-e", 'tell application "System Events" to UI elements enabled'],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    let stderr = "";
+    proc.stdout?.on("data", (c) => {
+      stdout += c.toString();
+    });
+    proc.stderr?.on("data", (c) => {
+      stderr += c.toString();
+    });
+    proc.on("close", (code) => {
+      const trimmedOut = stdout.trim();
+      const trimmedErr = stderr.trim();
+      if (code === 0 && trimmedOut === "true") {
+        console.log("accessibility self-test: OK (System Events reachable)");
+      } else {
+        console.log(
+          `accessibility self-test: FAILED code=${code} stdout=${JSON.stringify(trimmedOut)} stderr=${JSON.stringify(trimmedErr)}`,
+        );
+        console.log(
+          "  → grant Accessibility to ~/.local/bin/claudedeck-daemon in System Settings → Privacy & Security → Accessibility",
+        );
+      }
+    });
+  })();
+
   const shutdown = async (signal: string): Promise<void> => {
     console.log(`received ${signal}, shutting down`);
     await running.shutdown();

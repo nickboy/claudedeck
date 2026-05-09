@@ -136,25 +136,38 @@ clog(`resolved ancestorPids=[${ancestorPids.join(",")}] (own pid=${process.pid})
 // rather than creating a new one, so resume sessions won't auto-
 // link. Keystroke routing still works (cwd-based, unchanged); only
 // the cross-app jump falls back to bare activate for resumed sessions.
-let pendingLinkSessionId = null;
+// Once the watcher identifies our claude session, we remember it for
+// the lifetime of this ptyRunner. Daemon restarts wipe in-memory
+// linkage state, so on every (re)connect we re-send link-session so
+// the daemon can rebuild its sessionToHolder map. Without this, after
+// `launchctl kickstart` the slot for our session would route via empty
+// ancestorPids — daemon "knows the session" via auto-register but
+// can't route a jump to the right Ghostty tab.
+let knownSessionId = null;
 const stopProjectWatcher = watchForNewSession(
   process.cwd(),
   (sessionId) => {
-    pendingLinkSessionId = sessionId;
-    if (daemonSocket && daemonSocket.readyState === 1) {
-      try {
-        daemonSocket.send(JSON.stringify({ type: "pty-holder:link-session", sessionId }));
-        clog(`linked sessionId=${sessionId}`);
-        pendingLinkSessionId = null;
-      } catch (err) {
-        clog(`link send failed: ${err?.message}`);
-      }
-    } else {
-      clog(`detected sessionId=${sessionId} but ws not open; queued for next connect`);
-    }
+    knownSessionId = sessionId;
+    sendLinkSession();
   },
   { logger: (msg) => clog(`watcher: ${msg}`) },
 );
+
+function sendLinkSession() {
+  if (!knownSessionId) return;
+  if (!daemonSocket || daemonSocket.readyState !== 1) {
+    clog(`link queued sessionId=${knownSessionId} (ws not open)`);
+    return;
+  }
+  try {
+    daemonSocket.send(
+      JSON.stringify({ type: "pty-holder:link-session", sessionId: knownSessionId }),
+    );
+    clog(`linked sessionId=${knownSessionId}`);
+  } catch (err) {
+    clog(`link send failed: ${err?.message}`);
+  }
+}
 
 // Daemon WS registration so Stream Deck permission presses can
 // translate into keystrokes on the local PTY. Best-effort — if the
@@ -189,22 +202,10 @@ function connectDaemon() {
       clog(
         `ws open + registered cwd=${process.cwd()} pid=${process.pid} ancestorPids=[${ancestorPids.join(",")}]`,
       );
-      // If the project watcher already saw a sessionId before the
-      // socket opened (or before a reconnect completed), flush it now.
-      if (pendingLinkSessionId) {
-        try {
-          daemonSocket.send(
-            JSON.stringify({
-              type: "pty-holder:link-session",
-              sessionId: pendingLinkSessionId,
-            }),
-          );
-          clog(`linked sessionId=${pendingLinkSessionId} (deferred)`);
-          pendingLinkSessionId = null;
-        } catch (err) {
-          clog(`deferred link send failed: ${err?.message}`);
-        }
-      }
+      // (Re)send linkage on every connect so the daemon's restart-
+      // wiped state gets rebuilt. No-op when we haven't identified a
+      // session yet — knownSessionId stays null until the watcher fires.
+      sendLinkSession();
     } catch (err) {
       clog(`ws register send failed: ${err?.message}`);
     }
