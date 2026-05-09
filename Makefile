@@ -1,4 +1,4 @@
-.PHONY: install uninstall dev test doctor roundtrip format typecheck lint ci plugin plugin-link plugin-restart
+.PHONY: install uninstall disable enable dev test doctor roundtrip format typecheck lint ci plugin plugin-link plugin-restart
 
 install:
 	./install.sh
@@ -8,6 +8,14 @@ install-dev:
 
 uninstall:
 	./install.sh --uninstall --skip-launchctl
+
+# Pause the launchd agent without uninstalling. Inverse: `make enable`.
+# See scripts/disable.sh for what is and isn't touched.
+disable:
+	./scripts/disable.sh
+
+enable:
+	./scripts/enable.sh
 
 dev:
 	bun run daemon/src/index.ts
