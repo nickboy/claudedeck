@@ -70,21 +70,31 @@ end if`;
 }
 
 /**
- * Spawn `osascript` to run the focus script. Detached + stdio:ignore
- * so we never block the daemon — a slow AppleScript shouldn't hold
- * up the WS message loop. Errors are swallowed because they're
- * irrelevant to the user (worst case the wrong app has focus and
- * they ⌘-Tab manually).
+ * Spawn `osascript` to run the focus script. Detached so a slow
+ * AppleScript can't block the WS message loop, but we DO capture
+ * stderr — silent failures here used to hide real config problems
+ * (most commonly: macOS Accessibility permission missing for the
+ * daemon binary, which prevents the System Events click from
+ * working). Stderr lines go to console.log so the user has a
+ * paper trail.
  */
 export function runJump(target: JumpTarget): void {
   const script = buildAppleScript(target);
   try {
     const proc = spawn("osascript", ["-e", script], {
       detached: true,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    proc.stderr?.on("data", (chunk) => {
+      const msg = chunk.toString().trim();
+      if (msg) console.log(`osascript stderr: ${msg}`);
+    });
+    proc.on("error", (err) => {
+      console.log(`osascript spawn error: ${err.message}`);
     });
     proc.unref();
-  } catch {
-    // osascript missing or spawn failed; silently degrade.
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.log(`osascript spawn failed: ${message}`);
   }
 }
