@@ -177,3 +177,41 @@ describe("SessionSlotManager clock injection", () => {
     expect(mgr.size()).toBe(2);
   });
 });
+
+describe("SessionSlotManager.clear", () => {
+  test("drops all sessions and resets size to 0", () => {
+    const mgr = makeMgr();
+    mgr.upsert(makeSnap("s1", 100));
+    mgr.upsert(makeSnap("s2", 110));
+    expect(mgr.size()).toBe(2);
+    mgr.clear();
+    expect(mgr.size()).toBe(0);
+    expect(mgr.list()).toEqual([]);
+    expect(mgr.slotOf("s1")).toBeUndefined();
+    expect(mgr.sessionAt(0)).toBeUndefined();
+  });
+
+  test("does not emit 'evicted' (clear is intentional, not an eviction)", () => {
+    const mgr = makeMgr();
+    mgr.upsert(makeSnap("s1", 100));
+    const onEvicted = mock(() => {});
+    mgr.on("evicted", onEvicted);
+    mgr.clear();
+    expect(onEvicted).not.toHaveBeenCalled();
+  });
+
+  test("clear() on empty manager is a no-op", () => {
+    const mgr = makeMgr();
+    expect(() => mgr.clear()).not.toThrow();
+    expect(mgr.size()).toBe(0);
+  });
+
+  test("after clear, can re-upsert sessions and they take slot 0 again", () => {
+    const mgr = makeMgr();
+    mgr.upsert(makeSnap("s1", 100));
+    mgr.upsert(makeSnap("s2", 110));
+    mgr.clear();
+    mgr.upsert(makeSnap("s3", 200));
+    expect(mgr.slotOf("s3")).toBe(0);
+  });
+});

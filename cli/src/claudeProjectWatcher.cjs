@@ -1,24 +1,30 @@
 /**
  * claudeProjectWatcher — watches `~/.claude/projects/<encoded-cwd>/`
- * for the new `<sessionId>.jsonl` file that claude creates whenever
- * it starts a brand-new session, and reports the session id back so
- * ptyRunner can link itself to that session in the daemon.
+ * to identify which claude session this ptyRunner is wrapping, and
+ * reports the sessionId back so ptyRunner can link itself to that
+ * session in the daemon.
  *
  * Why this exists: ptyRunner registers its WS connection with the
  * daemon at startup, but it doesn't yet know the claude session_id
- * (claude hasn't started). Without the link, daemon falls back to
- * cwd matching, which picks the wrong tab when multiple sessions
- * share a cwd (e.g. Claude Code desktop app + a `claudedeck claude`
- * in the same project — pressing the slot for the desktop app jumps
- * to the terminal session by mistake). The link-session WS command
- * gives the daemon a 1:1 sessionId → pty-holder mapping so jump-to-tab
- * fires only for sessions that actually own a Ghostty tab.
+ * (claude hasn't started, or the user hasn't picked a session via
+ * the `--resume` picker). The link lets the daemon do a 1:1
+ * sessionId → pty-holder mapping for jump-to-tab, instead of
+ * guessing via cwd.
  *
- * Limitation: only catches NEW session files. `claude --resume <id>`
- * appends to an existing file rather than creating one, so the
- * resume case won't auto-link. ptyHolder still gets keystroke routing
- * (cwd-based, unchanged), but jump-to-tab will fall through to
- * activate-only on resumed sessions. Documented in CLAUDE.md.
+ * Detection covers both new and resumed sessions:
+ *
+ * 1. **New session** — `claudedeck claude` (no resume): claude
+ *    creates `<sid>.jsonl`. The new file's mtime is later than our
+ *    startup; we link it.
+ *
+ * 2. **Resumed session** — `claudedeck claude --resume`/`-r`: claude
+ *    appends to an existing `<sid>.jsonl`, bumping its mtime. The
+ *    file isn't new, but its mtime IS now-ish. We pick the most
+ *    recently-touched file whose mtime is at-or-after our startup
+ *    time — that's the file the running claude is writing to.
+ *
+ * Once we successfully link one session, we stop emitting (each
+ * ptyRunner instance wraps exactly one claude session for life).
  */
 
 "use strict";
@@ -42,61 +48,82 @@ function projectDirFor(cwd) {
 }
 
 /**
- * Watch the project dir for `cwd` and call `onSession(sessionId)` the
- * first time a NEW `<uuid>.jsonl` file appears. Files present at
- * startup are recorded as "already known" and ignored — only files
- * that materialise after watching starts are reported.
+ * Watch the project dir for `cwd` and call `onSession(sessionId)`
+ * exactly once when we identify the claude session this ptyRunner
+ * is wrapping.
+ *
+ * Identification picks the `.jsonl` whose mtime is the most recent
+ * AND newer than the watcher's startup time. The file may already
+ * exist (resume case — claude appends) or appear fresh (new session).
+ *
+ * Mtime cutoff guards against pre-existing-but-untouched files being
+ * mis-identified: if the user just opened a fresh `claudedeck claude`
+ * and another file in the dir is older than now, we don't link to
+ * that older file. Only files touched since we started watching qualify.
  *
  * @param {string} cwd
  * @param {(sessionId: string) => void} onSession
- * @param {{ logger?: (msg: string) => void }} [opts]
+ * @param {{ logger?: (msg: string) => void, now?: () => number }} [opts]
  * @returns {() => void} stop watching (call on shutdown)
  */
 function watchForNewSession(cwd, onSession, opts = {}) {
   const log = opts.logger ?? (() => {});
+  const now = opts.now ?? (() => Date.now());
   const dir = projectDirFor(cwd);
-
-  /** Files we've already seen — never re-emit for these. */
-  const known = new Set();
-  try {
-    for (const f of fs.readdirSync(dir)) {
-      if (f.endsWith(".jsonl")) known.add(f);
-    }
-    log(`watching ${dir} (${known.size} existing sessions)`);
-  } catch {
-    log(`watching ${dir} (will create on first session)`);
-  }
+  // Cutoff: only files touched at-or-after this moment count. A small
+  // -100ms tolerance covers the gap between watcher construction and
+  // fs.watch attaching, plus minor clock skew. We compare mtimeMs >=
+  // cutoffMs below.
+  const cutoffMs = now() - 100;
 
   let watcher = null;
   let pollTimer = null;
   let stopped = false;
+  let linked = false;
 
-  function check() {
+  function tryLink() {
+    if (linked || stopped) return;
+    let bestFile = null;
+    let bestMtime = Number.NEGATIVE_INFINITY;
     try {
       for (const f of fs.readdirSync(dir)) {
         if (!f.endsWith(".jsonl")) continue;
-        if (known.has(f)) continue;
-        known.add(f);
-        const sessionId = f.slice(0, -".jsonl".length);
-        log(`detected new session ${sessionId}`);
+        let stat;
         try {
-          onSession(sessionId);
-        } catch (err) {
-          log(`onSession threw: ${err?.message ? err.message : String(err)}`);
+          stat = fs.statSync(path.join(dir, f));
+        } catch {
+          continue;
+        }
+        if (stat.mtimeMs < cutoffMs) continue;
+        if (stat.mtimeMs > bestMtime) {
+          bestMtime = stat.mtimeMs;
+          bestFile = f;
         }
       }
     } catch {
       // dir disappeared, ignore
+      return;
+    }
+    if (!bestFile) return;
+    const sessionId = bestFile.slice(0, -".jsonl".length);
+    linked = true;
+    log(`linking session ${sessionId}`);
+    try {
+      onSession(sessionId);
+    } catch (err) {
+      log(`onSession threw: ${err?.message ? err.message : String(err)}`);
     }
   }
 
   function startWatcher() {
     if (stopped) return;
     try {
-      watcher = fs.watch(dir, { persistent: false }, () => check());
-      // Catch any files that materialised between readdirSync above and
-      // fs.watch establishing — narrow window but real.
-      check();
+      watcher = fs.watch(dir, { persistent: false }, () => tryLink());
+      // Race window: claude might have already touched a file between
+      // mkdir of the project dir and fs.watch attaching. One initial
+      // check covers that.
+      tryLink();
+      log(`watching ${dir}`);
     } catch (err) {
       log(`fs.watch failed: ${err?.message ? err.message : String(err)}`);
     }
@@ -107,8 +134,8 @@ function watchForNewSession(cwd, onSession, opts = {}) {
   } else {
     // Project dir doesn't exist yet (claude will create it on first
     // session). Poll the parent until our dir appears, then switch
-    // to fs.watch. 1s cadence is plenty — claude takes longer than
-    // that to boot.
+    // to fs.watch.
+    log(`waiting for ${dir} to be created`);
     pollTimer = setInterval(() => {
       if (stopped) return;
       if (fs.existsSync(dir)) {
@@ -116,7 +143,6 @@ function watchForNewSession(cwd, onSession, opts = {}) {
           clearInterval(pollTimer);
           pollTimer = null;
         }
-        check();
         startWatcher();
       }
     }, 1000);

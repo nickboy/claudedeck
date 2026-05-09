@@ -13,7 +13,7 @@ const { encodeProjectPath, projectDirFor, watchForNewSession } = require_(
   watchForNewSession: (
     cwd: string,
     onSession: (sessionId: string) => void,
-    opts?: { logger?: (msg: string) => void },
+    opts?: { logger?: (msg: string) => void; now?: () => number },
   ) => () => void;
 };
 
@@ -98,7 +98,7 @@ describe("watchForNewSession", () => {
     }
   });
 
-  test("does NOT report files that already existed at startup", async () => {
+  test("ignores files whose mtime predates the watcher startup (stale sessions)", async () => {
     const cwd = join(tempRoot, "preexisting-project");
     mkdirSync(cwd, { recursive: true });
     const dir = projectDirFor(cwd);
@@ -107,11 +107,87 @@ describe("watchForNewSession", () => {
     writeFileSync(join(dir, `${oldSid}.jsonl`), "{}\n");
 
     const seen: string[] = [];
-    const stop = watchForNewSession(cwd, (sid) => seen.push(sid));
+    // Inject a `now` function that returns a moment in the future so
+    // the freshly-written file's mtime is "older than cutoff". Mirrors
+    // the real-world case of stale session files in the project dir.
+    const fakeNow = Date.now() + 60_000;
+    const stop = watchForNewSession(cwd, (sid) => seen.push(sid), {
+      now: () => fakeNow,
+    });
 
     try {
       await new Promise((r) => setTimeout(r, 200));
       expect(seen).toEqual([]);
+    } finally {
+      stop();
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+
+  test("links a pre-existing file when its mtime is bumped after startup (resume case)", async () => {
+    // Mirrors `claudedeck claude --resume`: file is already there from
+    // a previous session, claude appends to it after the watcher
+    // starts → mtime moves forward → we link it.
+    const cwd = join(tempRoot, "resume-project");
+    mkdirSync(cwd, { recursive: true });
+    const dir = projectDirFor(cwd);
+    mkdirSync(dir, { recursive: true });
+    const sid = "44444444-4444-4444-4444-444444444444";
+    const file = join(dir, `${sid}.jsonl`);
+    writeFileSync(file, "{}\n");
+    // Backdate the file so it doesn't qualify yet.
+    const past = (Date.now() - 60_000) / 1000;
+    require("node:fs").utimesSync(file, past, past);
+
+    const seen: string[] = [];
+    const stop = watchForNewSession(cwd, (sid) => seen.push(sid));
+
+    try {
+      await new Promise((r) => setTimeout(r, 50));
+      // Simulate claude appending: bump mtime + add content.
+      writeFileSync(file, '{}\n{"resumed":true}\n');
+      await new Promise((r) => setTimeout(r, 200));
+      expect(seen).toEqual([sid]);
+    } finally {
+      stop();
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+
+  test("when multiple qualifying files appear together, picks the most recent mtime", async () => {
+    // Models the case where claude touched two files near-simultaneously
+    // before the watcher's initial scan ran. Both files exist with
+    // mtime ≥ cutoff at the moment of `tryLink`; the more-recent wins.
+    const cwd = join(tempRoot, "race-project");
+    mkdirSync(cwd, { recursive: true });
+    const dir = projectDirFor(cwd);
+    mkdirSync(dir, { recursive: true });
+    const sidA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const sidB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const fileA = join(dir, `${sidA}.jsonl`);
+    const fileB = join(dir, `${sidB}.jsonl`);
+    writeFileSync(fileA, "{}\n");
+    writeFileSync(fileB, "{}\n");
+    // Force B's mtime to be strictly later than A's so the tie-break
+    // is deterministic regardless of filesystem timestamp resolution.
+    const fsm = require("node:fs");
+    const nowSec = Date.now() / 1000;
+    fsm.utimesSync(fileA, nowSec - 1, nowSec - 1);
+    fsm.utimesSync(fileB, nowSec, nowSec);
+
+    const seen: string[] = [];
+    // Cutoff = far in the past so both files qualify.
+    const stop = watchForNewSession(cwd, (sid) => seen.push(sid), {
+      now: () => Date.now() - 60_000,
+    });
+
+    try {
+      await new Promise((r) => setTimeout(r, 200));
+      expect(seen).toEqual([sidB]);
     } finally {
       stop();
       try {

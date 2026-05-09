@@ -1,8 +1,10 @@
 import type { ServerWebSocket } from "bun";
-import { runGhosttyFocus } from "./ghosttyFocus";
+import { type JumpTarget, runJump } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
 import type { PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
+
+export type { JumpTarget } from "./ghosttyFocus";
 
 export interface ServerOptions {
   host: string;
@@ -12,14 +14,15 @@ export interface ServerOptions {
   version?: string;
   /**
    * Side-effect invoked when a plugin sends `session:jump`. Receives
-   * the full ancestor PID chain that ptyRunner captured for the
-   * session — the daemon's AS impl tries each one against Ghostty's
-   * reported terminal pid so we work regardless of which level
-   * Ghostty surfaces. Defaults to `runGhosttyFocus` (osascript spawn).
-   * Tests inject a stub to assert the chain was forwarded correctly
-   * without spawning osascript.
+   * a tagged JumpTarget computed from the session's pty-holder
+   * linkage:
+   *   - linked holder    → ghostty-tab + ancestorPids
+   *   - cwd has a holder but session not linked → ghostty-bare
+   *   - no holder for cwd → claude-app
+   * Defaults to `runJump` (osascript spawn). Tests inject a stub
+   * to assert the target without running AppleScript.
    */
-  focusGhostty?: (ancestorPids: number[] | undefined) => void;
+  focusApp?: (target: JumpTarget) => void;
 }
 
 export interface PtyHolderInfo {
@@ -60,7 +63,7 @@ interface WsData {
 export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const { store } = opts;
   const version = opts.version ?? "0.0.0";
-  const focusGhostty = opts.focusGhostty ?? runGhosttyFocus;
+  const focusApp = opts.focusApp ?? runJump;
   const sockets = new Set<ServerWebSocket<WsData>>();
   // Per-session PTY-holder registry. Populated when a `claudedeck
   // claude` process sends `pty-holder:register` over its WS. Keyed by
@@ -96,6 +99,30 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
     const ws = sessionToHolder.get(sessionId);
     if (!ws) return undefined;
     return ptyHolders.get(ws);
+  };
+
+  // Used by session:jump's 3-tier routing: tells us whether *any*
+  // pty-holder is registered for this session's cwd, even if not
+  // explicitly linked. Lets us pick `ghostty-bare` (Ghostty foreground,
+  // no specific tab) over `claude-app` for resumed-session edge cases.
+  const sessionHasPtyHolderInCwd = (sessionId: string): boolean => {
+    const session = store.get(sessionId);
+    if (!session?.cwd) return false;
+    for (const meta of ptyHolders.values()) {
+      if (meta.cwd === session.cwd) return true;
+    }
+    return false;
+  };
+
+  const computeJumpTarget = (sessionId: string): JumpTarget => {
+    const linked = ptyHolderForSession(sessionId);
+    if (linked?.ancestorPids?.length) {
+      return { kind: "ghostty-tab", ancestorPids: linked.ancestorPids };
+    }
+    if (sessionHasPtyHolderInCwd(sessionId)) {
+      return { kind: "ghostty-bare" };
+    }
+    return { kind: "claude-app" };
   };
 
   store.on("event", (event: WsEvent) => broadcast(event));
@@ -215,12 +242,25 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           // Only honour the link if this WS is already registered as
           // a pty-holder; ignore otherwise so a random plugin can't
           // spoof a session-to-holder binding.
-          if (ptyHolders.has(ws)) {
-            sessionToHolder.set(cmd.sessionId, ws);
+          const meta = ptyHolders.get(ws);
+          if (!meta) return;
+          sessionToHolder.set(cmd.sessionId, ws);
+          // Auto-register the session if missing. Covers the
+          // daemon-restart + ptyRunner-reconnect case: claude is
+          // alive but only fires SessionEnd from this point (no
+          // SessionStart, no UserPromptSubmit) until the user types
+          // again, so the daemon would otherwise never learn this
+          // session exists. Linkage tells us about a real, active
+          // claude — register it so the slot appears.
+          if (!store.get(cmd.sessionId)) {
+            store.register({ sessionId: cmd.sessionId, cwd: meta.cwd });
             console.log(
-              `ws-cmd pty-holder:link-session sid=${cmd.sessionId.slice(0, 8)} id=${ws.data.id}`,
+              `auto-registered session sid=${cmd.sessionId.slice(0, 8)} cwd=${meta.cwd} (via link-session)`,
             );
           }
+          console.log(
+            `ws-cmd pty-holder:link-session sid=${cmd.sessionId.slice(0, 8)} id=${ws.data.id}`,
+          );
           return;
         }
 
@@ -242,20 +282,24 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           return;
         }
 
-        // Plugin session:jump — bring Ghostty to the foreground and
-        // select the tab where this session is running. Pure side
-        // effect; doesn't change daemon state. shellPid (recorded in
-        // pty-holder:register) is the controlling shell ancestor PID
-        // that Ghostty's AS dictionary reports per tab. If we never
-        // got one (older ptyRunner, plain `claude` invocation, etc.),
-        // we still fire activate-only — Ghostty foregrounds, user
-        // ⌘-clicks the right tab themselves.
+        // Plugin session:jump — surface the app where this session
+        // lives. 3-tier routing:
+        //   1. Linked pty-holder → focus Ghostty + matching tab.
+        //   2. cwd has any pty-holder (e.g. `claudedeck claude --resume`
+        //      where the watcher couldn't auto-link) → bare Ghostty
+        //      activate, no tab pick.
+        //   3. No holder for cwd → Claude.app (desktop conversation).
+        // Pure side effect; doesn't change daemon state.
         if (cmd.type === "session:jump") {
-          const holder = ptyHolderForSession(cmd.sessionId);
+          const target = computeJumpTarget(cmd.sessionId);
           console.log(
-            `ws-cmd session:jump sid=${cmd.sessionId.slice(0, 8)} ancestorPids=[${(holder?.ancestorPids ?? []).join(",")}]`,
+            `ws-cmd session:jump sid=${cmd.sessionId.slice(0, 8)} target=${target.kind}${
+              target.kind === "ghostty-tab"
+                ? ` ancestorPids=[${target.ancestorPids.join(",")}]`
+                : ""
+            }`,
           );
-          focusGhostty(holder?.ancestorPids);
+          focusApp(target);
           return;
         }
 

@@ -292,6 +292,21 @@ bridge.on("event", async (event: WsEvent) => {
     `event ${event.type} slots=${slotManager.size()} visible=${sessionSlotAction.actions.length}`,
   );
   switch (event.type) {
+    case "daemon:ready": {
+      // Treat this as "fresh start" — clear stale state so a daemon
+      // restart doesn't leave us with sessions the new daemon process
+      // doesn't know about. The daemon's `open` handler immediately
+      // follows up with session:update events for everything in its
+      // current store, so the slotManager will be repopulated with
+      // the actual live set.
+      slotManager.clear();
+      pendingBySession.clear();
+      focusedSessionId = undefined;
+      await repaintSlots();
+      await repaintPermissions();
+      await repaintMenu();
+      return;
+    }
     case "session:update": {
       const session = (event as { session: SessionSnapshot }).session;
       slotManager.upsert(session);

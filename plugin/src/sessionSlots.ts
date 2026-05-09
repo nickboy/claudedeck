@@ -58,6 +58,16 @@ export class SessionSlotManager extends EventEmitter {
     this.slots.delete(sessionId);
   }
 
+  /**
+   * Drop all sessions. Used by the plugin on `daemon:ready` to wipe
+   * stale state from a previous daemon process — without this, slots
+   * the daemon no longer knows about would linger on the Stream Deck
+   * across daemon restarts.
+   */
+  clear(): void {
+    this.slots.clear();
+  }
+
   /** Returns 0-indexed slot (0..cap-1) or undefined if unknown. */
   slotOf(sessionId: string): number | undefined {
     let i = 0;
