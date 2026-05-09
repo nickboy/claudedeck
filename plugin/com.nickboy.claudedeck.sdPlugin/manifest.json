@@ -119,6 +119,20 @@
           "FontSize": 14
         }
       ]
+    },
+    {
+      "Name": "Open Claude.app",
+      "UUID": "com.nickboy.claudedeck.claude-app",
+      "Icon": "images/menu",
+      "Tooltip": "Activate the Anthropic Claude desktop chat app.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "images/menu",
+          "TitleAlignment": "middle",
+          "FontSize": 14
+        }
+      ]
     }
   ],
   "Category": "Developer Tools",
