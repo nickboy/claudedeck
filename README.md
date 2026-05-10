@@ -146,22 +146,69 @@ things back, not `make enable` — see [`scripts/enable.sh`](scripts/enable.sh).
 
 ## Voice dictation (Wispr Flow integration)
 
-ClaudeDeck does not ship its own speech-to-text — Wispr Flow is a
-better standalone experience for that. To trigger voice input from a
-Stream Deck key:
+ClaudeDeck ships a **Wispr Flow** key that opens Wispr Flow's
+hands-free dictation. Wispr handles the speech-to-text; ClaudeDeck
+just sends the start-trigger.
 
-1. In Stream Deck.app, drag the built-in **System → Hotkey** action
-   onto any free key (for example, swap out one of the 10 session
-   slots if you only ever run a handful of sessions).
-2. Click the key, open the Hotkey inspector on the right, and record
-   the Wispr Flow shortcut (default: hold `Option`).
-3. Press the key to start/stop dictation — Wispr Flow's transcript
-   drops directly into the focused app (Ghostty + Claude).
+### How it works (no hotkey needed)
 
-This keeps ClaudeDeck's 15 keys available for session tracking +
-permissions, and lets Wispr Flow own the STT pipeline. If you don't
-use Wispr Flow, bind the same Hotkey action to macOS's built-in
-dictation shortcut instead.
+Press the Wispr Flow key → daemon spawns
+`open -g wispr-flow://start-hands-free` → Wispr Flow's deeplink
+handler invokes the same internal function as the global hotkey.
+Dictation starts in whatever app currently has focus. No keystroke
+synthesis, no Accessibility grant, no Wispr Flow shortcut
+configuration.
+
+The `-g` flag is critical: it tells `open` to stay in the
+background. Without it, Wispr Flow would jump to the foreground
+and steal focus from your editor / terminal, and the transcribed
+text would land in Wispr Flow's own window instead.
+
+The `wispr-flow://` URL scheme is declared in Wispr Flow's
+`Info.plist` and dispatches via the same state-machine path as the
+hotkey listener (see `docs/2026-05-09-wispr-flow-hotkey-research.md`
+for the deep dive). It's currently undocumented but stable —
+Wispr Flow even emits dedicated analytics events
+(`DeeplinkStartHandsFree`) confirming the handler is intentional.
+
+### Setup (one-time)
+
+1. Install + launch Wispr Flow (App Store or `brew install --cask wispr-flow`).
+2. Drag the **Wispr Flow** action onto a key in the Stream Deck app
+   (under the **Developer Tools** category — that's where ClaudeDeck
+   actions live).
+3. Press it. Speak. Done.
+
+You can keep your usual Wispr Flow keyboard shortcut (default `Fn`)
+for direct use — the Stream Deck path is independent.
+
+### Stopping dictation
+
+Three options once you're done:
+
+- Stay silent — Wispr Flow auto-stops on detected silence.
+- Press **Esc** — cancels dictation in most Wispr Flow versions.
+- Press your usual Wispr Flow keyboard shortcut a second time
+  (it toggles).
+
+### Diagnostic
+
+`tail -f ~/.claudedeck/daemon.log` while pressing the key. Successful
+press logs:
+
+```
+ws-cmd wispr-flow:trigger
+```
+
+If Wispr Flow isn't running, `open` will launch it first (cold start
+~1–2 s) and pass the URL to its `application(_:open:)` — so the first
+press cold-starts; subsequent presses are instant. Add Wispr Flow to
+your macOS Login Items if you'd rather skip the cold start.
+
+If `open` itself errors (e.g. Wispr Flow not installed), the daemon
+log shows `open stderr: …` with the macOS error. The most common cause
+is `wispr-flow://` URL scheme not registered, which means Wispr Flow
+isn't installed at all — install it via App Store or Homebrew.
 
 ## Dev workflow
 

@@ -163,6 +163,22 @@ export type WsCommand =
   | {
       type: "pty-holder:link-session";
       sessionId: string;
-    };
+    }
+  /**
+   * Plugin → daemon: open Wispr Flow's hands-free deeplink for
+   * push-to-talk semantics. `start` on Stream Deck `onKeyDown`,
+   * `stop` on `onKeyUp` — daemon spawns
+   * `open -g wispr-flow://(start|stop)-hands-free`. The user
+   * experience is "press-and-hold to dictate, release to stop",
+   * matching Wispr Flow's own `Fn` push-to-talk muscle memory.
+   *
+   * Why two messages instead of one toggle: daemon can't observe
+   * Wispr Flow's running state, so it can't reliably alternate
+   * between start and stop on its own. Letting the plugin's keyDown
+   * / keyUp drive the URL keeps the state machine on the human's
+   * side, where it belongs.
+   */
+  | { type: "wispr-flow:start" }
+  | { type: "wispr-flow:stop" };
 
 export const MAX_SESSIONS = 10;

@@ -107,6 +107,20 @@
       ]
     },
     {
+      "Name": "Wispr Flow",
+      "UUID": "com.nickboy.claudedeck.wispr-flow",
+      "Icon": "images/wispr-flow",
+      "Tooltip": "Trigger Wispr Flow hands-free dictation.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "images/wispr-flow",
+          "TitleAlignment": "middle",
+          "FontSize": 14
+        }
+      ]
+    },
+    {
       "Name": "Menu",
       "UUID": "com.nickboy.claudedeck.menu",
       "Icon": "images/menu",

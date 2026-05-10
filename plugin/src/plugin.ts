@@ -37,6 +37,7 @@ process.on("unhandledRejection", (reason: unknown) => {
 
 import streamDeck, {
   type KeyDownEvent,
+  type KeyUpEvent,
   SingletonAction,
   type WillAppearEvent,
   action,
@@ -64,6 +65,7 @@ import {
   renderSessionSlotImage,
   slotFromCoordinates,
 } from "./actions/sessionSlot";
+import { renderWisprFlow } from "./actions/wisprFlow";
 import { BridgeClient, type BridgeState } from "./bridgeClient";
 import { SessionSlotManager } from "./sessionSlots";
 
@@ -185,6 +187,42 @@ class PlanUsageAction extends SingletonAction {
   }
 }
 
+// ─── Wispr Flow trigger ──────────────────────────────────────────────
+
+@action({ UUID: "com.nickboy.claudedeck.wispr-flow" })
+class WisprFlowAction extends SingletonAction {
+  override async onWillAppear(ev: WillAppearEvent): Promise<void> {
+    const { title } = renderWisprFlow(bridge.state);
+    await ev.action.setTitle(title);
+  }
+
+  override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+    plog(`keyDown wispr-flow bridge=${bridge.state}`);
+    // Press-and-hold UX: keyDown starts hands-free dictation,
+    // keyUp stops it. Matches Wispr Flow's `Fn` push-to-talk
+    // muscle memory — hold to dictate, release to stop.
+    const sent = bridge.send({ type: "wispr-flow:start" });
+    if (!sent) {
+      // Daemon offline — drop the press and surface the alert.
+      await ev.action.showAlert();
+      return;
+    }
+    // Skip showOk on keyDown; the green check would clobber the
+    // press-and-hold visual feedback. The keyUp handler signals
+    // completion instead.
+  }
+
+  override async onKeyUp(ev: KeyUpEvent): Promise<void> {
+    plog(`keyUp wispr-flow bridge=${bridge.state}`);
+    const sent = bridge.send({ type: "wispr-flow:stop" });
+    if (!sent) {
+      await ev.action.showAlert();
+      return;
+    }
+    await ev.action.showOk();
+  }
+}
+
 // ─── Menu (key 15) ───────────────────────────────────────────────────
 
 @action({ UUID: "com.nickboy.claudedeck.menu" })
@@ -223,6 +261,7 @@ const permissionActions = [
   new PermissionAlwaysAction(),
 ];
 const planUsageAction = new PlanUsageAction();
+const wisprFlowAction = new WisprFlowAction();
 const menuAction = new MenuAction();
 
 async function repaintPermissions(): Promise<void> {
@@ -271,6 +310,11 @@ async function repaintMenu(): Promise<void> {
   for (const visible of menuAction.actions) await visible.setTitle(title);
 }
 
+async function repaintWisprFlow(): Promise<void> {
+  const { title } = renderWisprFlow(bridge.state);
+  for (const visible of wisprFlowAction.actions) await visible.setTitle(title);
+}
+
 // ─── Bridge subscriptions ────────────────────────────────────────────
 
 bridge.on("state", async (state: BridgeState) => {
@@ -285,6 +329,7 @@ bridge.on("state", async (state: BridgeState) => {
   // can see presses won't flow through — repaint on every state flip.
   await repaintPermissions();
   await repaintMenu();
+  await repaintWisprFlow();
 });
 
 bridge.on("event", async (event: WsEvent) => {
@@ -427,6 +472,7 @@ streamDeck.actions.registerAction(placeholderAction);
 streamDeck.actions.registerAction(sessionSlotAction);
 for (const inst of permissionActions) streamDeck.actions.registerAction(inst);
 streamDeck.actions.registerAction(planUsageAction);
+streamDeck.actions.registerAction(wisprFlowAction);
 streamDeck.actions.registerAction(menuAction);
 
 // Profile ships in the .sdPlugin bundle as ClaudeDeck.streamDeckProfile

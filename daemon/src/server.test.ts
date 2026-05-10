@@ -414,6 +414,66 @@ describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
   });
 });
 
+describe("daemon HTTP server — wispr-flow start/stop", () => {
+  let actions: string[] = [];
+
+  beforeEach(async () => {
+    actions = [];
+    await server.close();
+    server = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      store,
+      triggerWispr: (action: "start" | "stop") => {
+        actions.push(action);
+      },
+    });
+    base = `http://127.0.0.1:${server.port}`;
+  });
+
+  test("wispr-flow:start dispatches the start callback", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "wispr-flow:start" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(actions).toEqual(["start"]);
+    ws.close();
+  });
+
+  test("wispr-flow:stop dispatches the stop callback", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "wispr-flow:stop" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(actions).toEqual(["stop"]);
+    ws.close();
+  });
+
+  test("a press-and-release sends start then stop in order", async () => {
+    // Mirrors Stream Deck's keyDown → keyUp lifecycle for the
+    // push-to-talk UX (hold to dictate, release to stop).
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "wispr-flow:start" }));
+    ws.send(JSON.stringify({ type: "wispr-flow:stop" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(actions).toEqual(["start", "stop"]);
+    ws.close();
+  });
+});
+
 describe("daemon HTTP server — pty-holder ancestorPids registration", () => {
   test("ptyHolderForSession returns undefined when no holder registered", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
