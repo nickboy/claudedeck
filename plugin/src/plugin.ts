@@ -234,7 +234,7 @@ class WisprFlowAction extends SingletonAction {
 // ─── Arrow keys (row 2 cols 1, 3) ────────────────────────────────────
 
 abstract class ArrowKeyAction extends SingletonAction {
-  abstract readonly direction: "up" | "down";
+  abstract readonly direction: "up" | "down" | "enter";
 
   override async onWillAppear(ev: WillAppearEvent): Promise<void> {
     const { title } = renderArrowKey(bridge.state);
@@ -260,6 +260,11 @@ class ArrowUpAction extends ArrowKeyAction {
 @action({ UUID: "com.nickboy.claudedeck.arrow-down" })
 class ArrowDownAction extends ArrowKeyAction {
   readonly direction = "down" as const;
+}
+
+@action({ UUID: "com.nickboy.claudedeck.enter" })
+class EnterAction extends ArrowKeyAction {
+  readonly direction = "enter" as const;
 }
 
 // ─── Menu (key 15) ───────────────────────────────────────────────────
@@ -303,6 +308,7 @@ const planUsageAction = new PlanUsageAction();
 const wisprFlowAction = new WisprFlowAction();
 const arrowUpAction = new ArrowUpAction();
 const arrowDownAction = new ArrowDownAction();
+const enterAction = new EnterAction();
 const menuAction = new MenuAction();
 
 async function repaintPermissions(): Promise<void> {
@@ -520,6 +526,7 @@ streamDeck.actions.registerAction(planUsageAction);
 streamDeck.actions.registerAction(wisprFlowAction);
 streamDeck.actions.registerAction(arrowUpAction);
 streamDeck.actions.registerAction(arrowDownAction);
+streamDeck.actions.registerAction(enterAction);
 streamDeck.actions.registerAction(menuAction);
 
 // Profile ships in the .sdPlugin bundle as ClaudeDeck.streamDeckProfile

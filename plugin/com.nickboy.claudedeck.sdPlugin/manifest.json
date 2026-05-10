@@ -161,6 +161,20 @@
           "FontSize": 14
         }
       ]
+    },
+    {
+      "Name": "Enter",
+      "UUID": "com.nickboy.claudedeck.enter",
+      "Icon": "images/enter",
+      "Tooltip": "Send ⏎ (Return) to the focused app — submit Claude Code prompts.",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "images/enter",
+          "TitleAlignment": "middle",
+          "FontSize": 14
+        }
+      ]
     }
   ],
   "Category": "Developer Tools",

@@ -75,7 +75,11 @@ export const DEFAULT_LAYOUT: readonly SlotSpec[] = [
   // user can drop their own actions there if they want.
   { col: 0, row: 2, uuid: PAGE_PREVIOUS_UUID, name: "Previous Page", linkedTitle: true },
   { col: 1, row: 2, uuid: "com.nickboy.claudedeck.arrow-up", name: "Arrow Up" },
-  { col: 2, row: 2, uuid: "com.nickboy.claudedeck.menu", name: "Menu" },
+  // ENTER replaces the original Menu key at center — Nick's only
+  // use for Menu was toggling a diag view he never looked at, and
+  // a physical ⏎ button at the center of the nav cluster makes the
+  // Claude Code prompt-submit + option-pick workflow one-handed.
+  { col: 2, row: 2, uuid: "com.nickboy.claudedeck.enter", name: "Enter" },
   { col: 3, row: 2, uuid: "com.nickboy.claudedeck.arrow-down", name: "Arrow Down" },
   { col: 4, row: 2, uuid: PAGE_NEXT_UUID, name: "Next Page", linkedTitle: true },
 ] as const;
