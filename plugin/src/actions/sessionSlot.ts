@@ -52,16 +52,7 @@ const TITLE_MAX_CHARS = 10;
  */
 const TITLE_MAX_CHARS_WITH_CONTEXT = 8;
 
-/** Catppuccin Mocha threshold colors — same palette as Plan Usage key. */
-const CONTEXT_BAR_GREEN = "#94e2d5";
-const CONTEXT_BAR_YELLOW = "#f9e2af";
-const CONTEXT_BAR_RED = "#f38ba8";
-
-function contextBarColor(percentUsed: number): string {
-  if (percentUsed >= 80) return CONTEXT_BAR_RED;
-  if (percentUsed >= 50) return CONTEXT_BAR_YELLOW;
-  return CONTEXT_BAR_GREEN;
-}
+import { thresholdColor } from "./threshold";
 
 /**
  * Pure function mapping a session snapshot (possibly undefined — empty
@@ -99,7 +90,7 @@ export function renderSessionSlot(
     dim: false,
     pulse: session.state === "permission-pending",
     contextFillPercent: ctx?.percentUsed,
-    contextFillColor: ctx ? contextBarColor(ctx.percentUsed) : undefined,
+    contextFillColor: ctx ? thresholdColor(ctx.percentUsed) : undefined,
   };
 }
 
