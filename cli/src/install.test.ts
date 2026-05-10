@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,6 +14,12 @@ let dir: string;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "claudedeck-install-"));
+  // Seed a fake statusline.sh in the test repoRoot so install's
+  // copyFileSync has something to copy. Production tests run against
+  // the real repo; these synthetic ones just need the file to exist.
+  const fakeRepoCliSrc = join(dir, "repo", "cli", "src");
+  mkdirSync(fakeRepoCliSrc, { recursive: true });
+  writeFileSync(join(fakeRepoCliSrc, "statusline.sh"), "#!/bin/sh\nexit 0\n");
 });
 
 afterEach(() => {

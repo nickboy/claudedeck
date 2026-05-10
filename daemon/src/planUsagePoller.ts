@@ -51,6 +51,7 @@ export class PlanUsagePoller extends EventEmitter {
   start(): void {
     if (this.running) return;
     this.running = true;
+    console.log(`plan poller start intervalMs=${this.intervalMs}`);
     // Fire once immediately so the plugin doesn't wait a full interval for
     // the first snapshot. Don't await — start() stays sync. Errors from
     // the fetcher (e.g. Keychain missing, token expired, HTTP 401) flow
@@ -72,17 +73,22 @@ export class PlanUsagePoller extends EventEmitter {
   }
 
   private async tick(): Promise<void> {
+    console.log("plan poll tick");
     try {
       // Pass empty cookie. The production fetcher reads from Keychain;
       // legacy fetchers that consumed this value have been removed.
       const result = await this.fetcher("");
       if ("error" in result) {
+        console.log(`plan:error reason=${result.error}`);
         this.emit("error", result.error);
         return;
       }
+      const summary = result.metrics.map((m) => `${m.key}=${Math.round(m.percentUsed)}%`).join(" ");
+      console.log(`plan:update metrics=${result.metrics.length} ${summary}`);
       this.emit("update", result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      console.log(`plan:error reason=${msg}`);
       this.emit("error", msg);
     }
   }

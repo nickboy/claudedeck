@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import {
+  type ContextUsage,
   MAX_SESSIONS,
   type PendingPermission,
   type Session,
@@ -95,6 +96,22 @@ export class StateStore extends EventEmitter {
     this.emitEvent({ type: "session:remove", sessionId });
   }
 
+  /**
+   * Update the cached context-window snapshot for a session and
+   * broadcast `session:update`. Called by the daemon HTTP server's
+   * `POST /context/:sessionId` handler when Claude Code's statusline
+   * fires (once per turn). Drops the call silently if the session is
+   * unknown — statusline can fire for sessions the daemon never saw
+   * (e.g. raw `claude` outside `claudedeck claude` wrapping).
+   */
+  setContextUsage(sessionId: string, usage: ContextUsage): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    session.contextUsage = usage;
+    session.lastActivityAt = this.now();
+    this.emitEvent({ type: "session:update", session: snapshot(session) });
+  }
+
   focus(sessionId: string): void {
     if (!this.sessions.has(sessionId)) {
       throw new Error(`unknown sessionId: ${sessionId}`);
@@ -145,5 +162,6 @@ function snapshot(s: Session): SessionSnapshot {
     // session:update event leaves the daemon. The default keeps the
     // type safe for callers that touch the store directly (tests).
     linked: false,
+    contextUsage: s.contextUsage,
   };
 }

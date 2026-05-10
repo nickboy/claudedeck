@@ -233,7 +233,11 @@ file = "${effectiveOpts.claudedeckDir}/daemon.log"
     );
   }
 
-  installHooks({ settingsPath: effectiveOpts.claudeSettingsPath, port });
+  installHooks({
+    settingsPath: effectiveOpts.claudeSettingsPath,
+    port,
+    statusLineScriptPath: join(effectiveOpts.binDir, "claudedeck-statusline"),
+  });
 
   const plistPath = join(effectiveOpts.launchAgentsDir, `${DEFAULT_LABEL}.plist`);
   writeLaunchAgentPlist(plistPath, {

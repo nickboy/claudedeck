@@ -49,20 +49,43 @@ interface ClaudeHookEntry {
   hooks: ClaudeHookDefinition[];
 }
 
+interface ClaudeStatusLine {
+  type: "command";
+  command: string;
+}
+
 interface ClaudeSettings {
   hooks?: Partial<Record<HookEvent, ClaudeHookEntry[]>> &
     Record<string, ClaudeHookEntry[] | undefined>;
+  statusLine?: ClaudeStatusLine;
   [key: string]: unknown;
 }
 
 export interface InstallOptions {
   settingsPath: string;
   port: number;
+  /**
+   * Absolute path to the claudedeck-statusline shell script that
+   * forwards Claude Code's statusline JSON to the daemon
+   * (`POST /context/:sid`). When set, install registers a
+   * `statusLine` entry in the settings file unless the user
+   * already has a custom one (see `installStatusLine` for the
+   * conflict-detection rule).
+   */
+  statusLineScriptPath?: string;
 }
 
 export interface UninstallOptions {
   settingsPath: string;
 }
+
+/**
+ * Marker we leave in the statusline script path itself
+ * (`/path/to/claudedeck-statusline`) so we can recognise our own
+ * entry and replace it on subsequent installs without disturbing
+ * a user's hand-rolled statusline command.
+ */
+export const CLAUDEDECK_STATUSLINE_BASENAME = "claudedeck-statusline";
 
 export function buildClaudedeckHookEntry(event: HookEvent, port: number): ClaudeHookHttp {
   return {
@@ -132,7 +155,40 @@ export function installHooks(opts: InstallOptions): void {
   }
 
   settings.hooks = hooks;
+
+  // Install the statusline command if a script path was provided
+  // and the user doesn't already have a custom statusline. We
+  // recognise our own previous installs by the script basename
+  // (`claudedeck-statusline`) and replace those happily; anything
+  // else is left alone so we never clobber a hand-rolled config.
+  if (opts.statusLineScriptPath) {
+    installStatusLine(settings, opts.statusLineScriptPath);
+  }
+
   writeSettings(opts.settingsPath, settings);
+}
+
+function installStatusLine(settings: ClaudeSettings, scriptPath: string): void {
+  const existing = settings.statusLine;
+  if (
+    existing &&
+    existing.type === "command" &&
+    typeof existing.command === "string" &&
+    !existing.command.includes(CLAUDEDECK_STATUSLINE_BASENAME)
+  ) {
+    // User has their own custom statusline. Don't overwrite — they
+    // can chain ours manually by editing their script. Leaving a
+    // single console.log so the install path makes the skip visible.
+    console.log(
+      `claudedeck: leaving existing statusLine command alone (${existing.command}).` +
+        ` To enable per-session context %, chain ${scriptPath} into it.`,
+    );
+    return;
+  }
+  settings.statusLine = {
+    type: "command",
+    command: scriptPath,
+  };
 }
 
 export function uninstallHooks(opts: UninstallOptions): void {
@@ -152,5 +208,19 @@ export function uninstallHooks(opts: UninstallOptions): void {
   }
 
   settings.hooks = hooks;
+
+  // Drop our statusline entry if we installed one. Same recognition
+  // rule as install: we only own entries whose command path contains
+  // `claudedeck-statusline`. Anything else stays.
+  const sl = settings.statusLine;
+  if (
+    sl &&
+    sl.type === "command" &&
+    typeof sl.command === "string" &&
+    sl.command.includes(CLAUDEDECK_STATUSLINE_BASENAME)
+  ) {
+    settings.statusLine = undefined;
+  }
+
   writeSettings(opts.settingsPath, settings);
 }

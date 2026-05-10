@@ -13,6 +13,15 @@ export interface SessionSlotRender {
   backgroundHex: string;
   dim: boolean;
   pulse: boolean;
+  /**
+   * Context-window % to draw as a fill bar along the bottom edge of
+   * the slot image. Undefined when the session hasn't reported a
+   * statusline payload yet — render falls back to plain state-color
+   * background.
+   */
+  contextFillPercent?: number;
+  /** Threshold-driven bar color. Green/yellow/red. */
+  contextFillColor?: string;
 }
 
 /** Colour palette for each SessionState. Public for test readability. */
@@ -28,8 +37,25 @@ export const STATE_COLOURS: Record<SessionState, string> = {
 /** Empty-slot background. Distinct so the key reads as "no session here". */
 export const EMPTY_SLOT_BG = "#1c1f26";
 
-/** Key label truncation budget — MK.2 keys are ~72px wide. */
+/** Key label truncation budget when no context % is shown. */
 const TITLE_MAX_CHARS = 10;
+
+/**
+ * Tighter truncation when we add a second-line `XX%`. Keeps both
+ * lines from spilling into each other on the 72×72 surface.
+ */
+const TITLE_MAX_CHARS_WITH_CONTEXT = 8;
+
+/** Catppuccin Mocha threshold colors — same palette as Plan Usage key. */
+const CONTEXT_BAR_GREEN = "#94e2d5";
+const CONTEXT_BAR_YELLOW = "#f9e2af";
+const CONTEXT_BAR_RED = "#f38ba8";
+
+function contextBarColor(percentUsed: number): string {
+  if (percentUsed >= 80) return CONTEXT_BAR_RED;
+  if (percentUsed >= 50) return CONTEXT_BAR_YELLOW;
+  return CONTEXT_BAR_GREEN;
+}
 
 /**
  * Pure function mapping a session snapshot (possibly undefined — empty
@@ -50,16 +76,27 @@ export function renderSessionSlot(
     };
   }
 
-  const base = basename(session.cwd);
-  const truncated = truncate(base, TITLE_MAX_CHARS);
   const focused = session.sessionId === focusedSessionId;
-  const title = focused ? `▸ ${truncated}` : truncated;
+  const ctx = session.contextUsage;
+  // When we have a context %, tighten the name budget so the second
+  // line (`XX%`) reads cleanly without crowding. User explicitly
+  // asked for the same at-a-glance feel as the Plan Usage key.
+  const charBudget = ctx ? TITLE_MAX_CHARS_WITH_CONTEXT : TITLE_MAX_CHARS;
+  const base = basename(session.cwd);
+  const truncated = truncate(base, charBudget);
+  const nameLine = focused ? `▸ ${truncated}` : truncated;
+  const title = ctx ? `${nameLine}\n${ctx.percentUsed}%` : nameLine;
 
   return {
     title,
     backgroundHex: STATE_COLOURS[session.state],
     dim: false,
+    // Keep permission-pending pulse priority; context-threshold pulse
+    // is opt-in (caller decides via threshold tracking) so we don't
+    // double-flash on every refresh once a session passes 90%.
     pulse: session.state === "permission-pending",
+    contextFillPercent: ctx?.percentUsed,
+    contextFillColor: ctx ? contextBarColor(ctx.percentUsed) : undefined,
   };
 }
 
@@ -82,11 +119,32 @@ function truncate(s: string, max: number): string {
  * `tool` / `permission-pending` / `done` / `error` at a glance. Title
  * text (set separately via `setTitle`) renders on top of this image.
  */
-export function renderSessionSlotImage(render: { backgroundHex: string; dim: boolean }): string {
+export function renderSessionSlotImage(render: {
+  backgroundHex: string;
+  dim: boolean;
+  contextFillPercent?: number;
+  contextFillColor?: string;
+}): string {
   const iconOverlay = render.dim
     ? `<rect x="12" y="20" width="48" height="32" rx="4" fill="none" stroke="#89b4fa" stroke-width="2"/><text x="36" y="42" font-family="monospace" font-size="14" font-weight="bold" fill="#89b4fa" text-anchor="middle">&gt;_</text>`
     : "";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72"><rect width="72" height="72" fill="${render.backgroundHex}"/>${iconOverlay}</svg>`;
+
+  // Bottom 6-px fill bar reflecting context-window % when known.
+  // Track lives at y=64..70 (last 6 px of the 72-px button); width
+  // 64 px (4 px of horizontal margin each side). Track background is
+  // a slightly washed-out version of the state color so the bar
+  // contrast pops; the filled portion uses the threshold color.
+  let bar = "";
+  if (!render.dim && typeof render.contextFillPercent === "number" && render.contextFillColor) {
+    const filled = Math.max(0, Math.min(64, Math.round((render.contextFillPercent / 100) * 64)));
+    bar = `<rect x="4" y="64" width="64" height="6" rx="2" fill="#000" opacity="0.35"/>${
+      filled > 0
+        ? `<rect x="4" y="64" width="${filled}" height="6" rx="2" fill="${render.contextFillColor}"/>`
+        : ""
+    }`;
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72"><rect width="72" height="72" fill="${render.backgroundHex}"/>${iconOverlay}${bar}</svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 

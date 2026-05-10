@@ -146,3 +146,109 @@ describe("renderSessionSlot — pureness", () => {
     expect(snap).toEqual(before);
   });
 });
+
+describe("renderSessionSlot — context-window indicator", () => {
+  const ctx = (percentUsed: number) => ({
+    used: 1,
+    limit: 1_000_000,
+    percentUsed,
+    modelId: "claude-opus-4-7",
+    fetchedAt: 0,
+  });
+
+  test("title is single-line when contextUsage is absent (back-compat)", () => {
+    const r = renderSessionSlot(makeSnap({ cwd: "/home/nick/myproj" }), undefined);
+    expect(r.title).toBe("myproj");
+    expect(r.contextFillPercent).toBeUndefined();
+    expect(r.contextFillColor).toBeUndefined();
+  });
+
+  test("title becomes two-line `name\\nXX%` when context % present", () => {
+    const r = renderSessionSlot(
+      makeSnap({ cwd: "/home/nick/myproj", contextUsage: ctx(45) }),
+      undefined,
+    );
+    expect(r.title).toBe("myproj\n45%");
+    expect(r.contextFillPercent).toBe(45);
+  });
+
+  test("focused session keeps the ▸ marker on the name line", () => {
+    const r = renderSessionSlot(
+      makeSnap({ cwd: "/home/nick/myproj", contextUsage: ctx(45) }),
+      "s1",
+    );
+    expect(r.title).toBe("▸ myproj\n45%");
+  });
+
+  test("name budget tightens to 8 chars when context % present", () => {
+    // 9 chars: would fit at 10-char limit, but trimmed to 8 with ctx.
+    const r = renderSessionSlot(
+      makeSnap({ cwd: "/home/nick/longname1", contextUsage: ctx(45) }),
+      undefined,
+    );
+    expect(r.title).toBe("longname\n45%");
+  });
+
+  test("threshold colors: green <50%, yellow 50-79%, red >=80%", () => {
+    expect(renderSessionSlot(makeSnap({ contextUsage: ctx(0) }), undefined).contextFillColor).toBe(
+      "#94e2d5",
+    );
+    expect(renderSessionSlot(makeSnap({ contextUsage: ctx(49) }), undefined).contextFillColor).toBe(
+      "#94e2d5",
+    );
+    expect(renderSessionSlot(makeSnap({ contextUsage: ctx(50) }), undefined).contextFillColor).toBe(
+      "#f9e2af",
+    );
+    expect(renderSessionSlot(makeSnap({ contextUsage: ctx(79) }), undefined).contextFillColor).toBe(
+      "#f9e2af",
+    );
+    expect(renderSessionSlot(makeSnap({ contextUsage: ctx(80) }), undefined).contextFillColor).toBe(
+      "#f38ba8",
+    );
+    expect(
+      renderSessionSlot(makeSnap({ contextUsage: ctx(100) }), undefined).contextFillColor,
+    ).toBe("#f38ba8");
+  });
+});
+
+describe("renderSessionSlotImage — context fill bar", () => {
+  test("no bar when contextFillPercent undefined", () => {
+    const url = renderSessionSlotImage({ backgroundHex: "#2b6cb0", dim: false });
+    expect(url).not.toContain("y%3D%2264%22"); // y="64" url-encoded — bar position
+  });
+
+  test("bar SVG includes the threshold color when percent present", () => {
+    const url = renderSessionSlotImage({
+      backgroundHex: "#2b6cb0",
+      dim: false,
+      contextFillPercent: 60,
+      contextFillColor: "#f9e2af",
+    });
+    // url-encoded SVG should contain the bar fill rect using yellow.
+    expect(url).toContain(encodeURIComponent("#f9e2af"));
+    // ...and a track at y=64.
+    expect(url).toContain(encodeURIComponent('y="64"'));
+  });
+
+  test("0% shows track only (no fill rect)", () => {
+    const url = renderSessionSlotImage({
+      backgroundHex: "#2b6cb0",
+      dim: false,
+      contextFillPercent: 0,
+      contextFillColor: "#94e2d5",
+    });
+    // Track is drawn (opacity rect), but the green fill rect should be omitted.
+    expect(url).toContain(encodeURIComponent('opacity="0.35"'));
+    expect(url).not.toContain(encodeURIComponent("#94e2d5"));
+  });
+
+  test("dim (empty slot) suppresses the bar even with a percent supplied", () => {
+    const url = renderSessionSlotImage({
+      backgroundHex: EMPTY_SLOT_BG,
+      dim: true,
+      contextFillPercent: 60,
+      contextFillColor: "#f9e2af",
+    });
+    expect(url).not.toContain(encodeURIComponent("#f9e2af"));
+  });
+});
