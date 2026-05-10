@@ -476,6 +476,11 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           triggerArrow("down");
           return;
         }
+        if (cmd.type === "arrow:enter") {
+          console.log("ws-cmd arrow:enter");
+          triggerArrow("enter");
+          return;
+        }
 
         handleCommand(cmd, store);
       },

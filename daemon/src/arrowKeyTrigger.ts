@@ -1,17 +1,26 @@
 import { type spawn as nodeSpawn, spawn } from "node:child_process";
 
 /**
- * macOS virtual key codes for the four arrow keys. We currently
- * only synthesize Up / Down for Claude Code's option-list scrolling,
- * but Left/Right are trivial to wire up later if needed.
+ * macOS virtual key codes for the keys we synthesize via osascript.
+ * Plain keys (not hotkey combos) go straight to the focused app's
+ * input queue — no WindowServer hotkey filter to fight, unlike the
+ * Wispr Flow / RegisterEventHotKey path documented in
+ * `docs/2026-05-09-wispr-flow-hotkey-research.md`.
  */
 export const ARROW_KEY_CODES = {
   up: 126,
   down: 125,
   left: 123,
   right: 124,
+  enter: 36,
 } as const;
 
+/**
+ * Direction key alias. Kept "ArrowDirection" for backwards-compat
+ * with the WS command type names, even though `enter` isn't really
+ * a direction. Renaming the type would ripple through types.ts /
+ * server.ts / plugin.ts for no functional gain.
+ */
 export type ArrowDirection = keyof typeof ARROW_KEY_CODES;
 
 export interface RunArrowOptions {

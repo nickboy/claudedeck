@@ -68,10 +68,10 @@ describe("buildProfileManifests", () => {
     expect(actions["2,1"]?.UUID).toBe("com.nickboy.claudedeck.permission.always");
     expect(actions["3,1"]?.UUID).toBe("com.nickboy.claudedeck.wispr-flow");
     expect(actions["4,1"]?.UUID).toBe("com.nickboy.claudedeck.plan-usage");
-    // Row 2: prev | ↑ | menu | ↓ | next.
+    // Row 2: prev | ↑ | ⏎ | ↓ | next.
     expect(actions["0,2"]?.UUID).toBe("com.elgato.streamdeck.page.previous");
     expect(actions["1,2"]?.UUID).toBe("com.nickboy.claudedeck.arrow-up");
-    expect(actions["2,2"]?.UUID).toBe("com.nickboy.claudedeck.menu");
+    expect(actions["2,2"]?.UUID).toBe("com.nickboy.claudedeck.enter");
     expect(actions["3,2"]?.UUID).toBe("com.nickboy.claudedeck.arrow-down");
     expect(actions["4,2"]?.UUID).toBe("com.elgato.streamdeck.page.next");
   });
