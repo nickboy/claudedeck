@@ -414,6 +414,55 @@ describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
   });
 });
 
+describe("daemon HTTP server — wispr-flow:trigger", () => {
+  let triggerCalls = 0;
+
+  beforeEach(async () => {
+    triggerCalls = 0;
+    await server.close();
+    server = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      store,
+      triggerWispr: () => {
+        triggerCalls += 1;
+      },
+      // Pass an explicit hotkey so the log line in server.ts
+      // and any future assertions on it are deterministic.
+      wisprHotkey: 80,
+    });
+    base = `http://127.0.0.1:${server.port}`;
+  });
+
+  test("plugin → wispr-flow:trigger fires the injected trigger callback", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "wispr-flow:trigger" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(triggerCalls).toBe(1);
+    ws.close();
+  });
+
+  test("multiple presses each invoke the trigger (no debounce)", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "wispr-flow:trigger" }));
+    ws.send(JSON.stringify({ type: "wispr-flow:trigger" }));
+    ws.send(JSON.stringify({ type: "wispr-flow:trigger" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(triggerCalls).toBe(3);
+    ws.close();
+  });
+});
+
 describe("daemon HTTP server — pty-holder ancestorPids registration", () => {
   test("ptyHolderForSession returns undefined when no holder registered", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/x" });

@@ -163,6 +163,17 @@ export type WsCommand =
   | {
       type: "pty-holder:link-session";
       sessionId: string;
-    };
+    }
+  /**
+   * Plugin → daemon: synthesize the macOS keystroke configured in
+   * `[wispr] hotkey` so Wispr Flow's global hands-free hotkey
+   * listener fires and starts (or toggles) dictation into whatever
+   * app currently has focus. Pure side-effect on the daemon — no
+   * state change — same shape as `session:jump`. Daemon picks the
+   * key code from its own config rather than trusting the plugin
+   * to send one (single source of truth, no schema drift if a
+   * future feature changes the per-mode hotkey).
+   */
+  | { type: "wispr-flow:trigger" };
 
 export const MAX_SESSIONS = 10;

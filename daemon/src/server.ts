@@ -3,6 +3,7 @@ import { type JumpTarget, runJump } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
 import type { PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
+import { runTrigger as runWisprTrigger } from "./wisprFlowTrigger";
 
 export type { JumpTarget } from "./ghosttyFocus";
 
@@ -23,6 +24,20 @@ export interface ServerOptions {
    * to assert the target without running AppleScript.
    */
   focusApp?: (target: JumpTarget) => void;
+  /**
+   * Side-effect invoked when a plugin sends `wispr-flow:trigger`.
+   * Synthesizes the configured macOS key code so Wispr Flow's
+   * global hotkey listener fires. Defaults to a closure that calls
+   * `runWisprTrigger(wisprHotkey)` (osascript spawn). Tests inject
+   * a stub to assert the call without spawning AppleScript.
+   */
+  triggerWispr?: () => void;
+  /**
+   * Key code that the default `triggerWispr` synthesizes. Ignored
+   * when `triggerWispr` is overridden. Defaults to 80 (F19) — the
+   * value bootstrap.ts threads through from `config.wispr.hotkey`.
+   */
+  wisprHotkey?: number;
 }
 
 export interface PtyHolderInfo {
@@ -64,6 +79,8 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const { store } = opts;
   const version = opts.version ?? "0.0.0";
   const focusApp = opts.focusApp ?? runJump;
+  const wisprHotkey = opts.wisprHotkey ?? 80;
+  const triggerWispr = opts.triggerWispr ?? (() => runWisprTrigger(wisprHotkey));
   const sockets = new Set<ServerWebSocket<WsData>>();
   // Per-session PTY-holder registry. Populated when a `claudedeck
   // claude` process sends `pty-holder:register` over its WS. Keyed by
@@ -328,6 +345,17 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
             }`,
           );
           focusApp(target);
+          return;
+        }
+
+        // Stream Deck Wispr Flow key — synthesize the configured
+        // macOS key code so Wispr Flow's global hotkey listener
+        // starts dictation in the focused app. Pure side effect;
+        // see wisprFlowTrigger.ts for the AppleScript shape and
+        // README §Voice input for the user-facing setup.
+        if (cmd.type === "wispr-flow:trigger") {
+          console.log(`ws-cmd wispr-flow:trigger keyCode=${wisprHotkey}`);
+          triggerWispr();
           return;
         }
 

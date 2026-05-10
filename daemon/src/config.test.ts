@@ -128,4 +128,26 @@ cookie_path = "~/.custom/cookie"
     const path = writeConfig("[plan]\npoll_interval_ms = 0\n");
     expect(() => loadConfig(path)).toThrow(/poll_interval_ms/);
   });
+
+  test("wispr.hotkey defaults to 80 (F19) when no wispr section present", () => {
+    const path = writeConfig("[daemon]\nhttp_port = 9127\n");
+    const config = loadConfig(path);
+    expect(config.wispr.hotkey).toBe(80);
+  });
+
+  test("accepts wispr.hotkey override (e.g. 79 = F18)", () => {
+    const path = writeConfig("[wispr]\nhotkey = 79\n");
+    const config = loadConfig(path);
+    expect(config.wispr.hotkey).toBe(79);
+  });
+
+  test("rejects non-positive wispr.hotkey", () => {
+    const path = writeConfig("[wispr]\nhotkey = 0\n");
+    expect(() => loadConfig(path)).toThrow(/wispr\.hotkey/);
+  });
+
+  test("rejects non-integer wispr.hotkey", () => {
+    const path = writeConfig("[wispr]\nhotkey = 1.5\n");
+    expect(() => loadConfig(path)).toThrow(/wispr\.hotkey/);
+  });
 });

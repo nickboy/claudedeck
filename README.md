@@ -146,22 +146,70 @@ things back, not `make enable` — see [`scripts/enable.sh`](scripts/enable.sh).
 
 ## Voice dictation (Wispr Flow integration)
 
-ClaudeDeck does not ship its own speech-to-text — Wispr Flow is a
-better standalone experience for that. To trigger voice input from a
-Stream Deck key:
+ClaudeDeck ships a **Wispr Flow** key that triggers Wispr's hands-free
+dictation in whatever app currently has focus (typically the Ghostty
+tab where Claude Code is running). Wispr does the speech-to-text;
+ClaudeDeck just synthesizes the keystroke that flips Wispr on.
 
-1. In Stream Deck.app, drag the built-in **System → Hotkey** action
-   onto any free key (for example, swap out one of the 10 session
-   slots if you only ever run a handful of sessions).
-2. Click the key, open the Hotkey inspector on the right, and record
-   the Wispr Flow shortcut (default: hold `Option`).
-3. Press the key to start/stop dictation — Wispr Flow's transcript
-   drops directly into the focused app (Ghostty + Claude).
+### Why two hotkeys
 
-This keeps ClaudeDeck's 15 keys available for session tracking +
-permissions, and lets Wispr Flow own the STT pipeline. If you don't
-use Wispr Flow, bind the same Hotkey action to macOS's built-in
-dictation shortcut instead.
+Wispr Flow's default `Fn` push-to-talk trigger can be pressed by hand,
+but macOS's `Fn` is a hardware-level modifier — no software (including
+AppleScript) can synthesize it. Wispr Flow exposes **separate hotkey
+slots per mode**, so we let the keyboard and the Stream Deck use
+different ones:
+
+| Slot | Bind to | Used by |
+| --- | --- | --- |
+| Push-to-talk | `Fn` (default — leave alone) | Keyboard thumb tap |
+| **Hands-free** | **`F19`** | **Stream Deck** |
+
+You keep your muscle memory of "tap Fn while typing"; the Stream Deck
+key triggers hands-free toggle (tap to start, tap again to stop) via
+F19, which is a macOS keycode with no physical key on Apple keyboards
+— nothing else generates or listens to it, so it can't clash.
+
+### Setup (one-time)
+
+1. Install + launch Wispr Flow.
+2. Wispr Flow Settings → Shortcuts:
+   - **Push-to-talk** — leave at default (`Fn`).
+   - **Hands-free** — change to `F19`. The setting UI should show
+     "F19", not "Fn".
+3. Press the **Wispr Flow** key on the Stream Deck. Wispr's dictation
+   indicator appears; speak; tap again to stop.
+
+### Override the hotkey
+
+If you'd rather use F18 (`79`), F20 (`90`), or another keycode, set:
+
+```toml
+[wispr]
+hotkey = 79
+```
+
+in `~/.claudedeck/config.toml` and `make disable && make enable` (or
+`launchctl kickstart -k gui/$UID/com.nickboy.claudedeck.daemon`) to
+restart the daemon. The `Fn` keycode is **not** synthesizable from
+software — pick any other macOS keycode that Wispr Flow accepts.
+
+### Diagnostic
+
+`tail -f ~/.claudedeck/daemon.log` while pressing the key:
+
+- Success: `ws-cmd wispr-flow:trigger keyCode=80` followed by
+  `osascript: key code 80 sent`.
+- Accessibility missing for keystroke synthesis:
+  `osascript: key code 80 error 1002: osascript is not allowed to
+  send keystrokes.` macOS gates keystroke synthesis on Accessibility
+  separately from "click menu item" (which is what jump-to-tab uses).
+  Even if Accessibility is already granted to
+  `~/.local/bin/ClaudeDeckDaemon.app`, the keystroke sub-permission
+  may not have propagated. Fix: in System Settings → Privacy &
+  Security → Accessibility, **toggle the ClaudeDeckDaemon entry
+  off and back on**, then `make disable && make enable`.
+- Stale grant after re-sign: same as above; toggling refreshes the
+  TCC entry against the bundle's stable identifier.
 
 ## Dev workflow
 

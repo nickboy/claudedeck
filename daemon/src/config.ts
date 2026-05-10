@@ -20,6 +20,17 @@ export interface Config {
     enabled: boolean;
     pollIntervalMs: number;
   };
+  wispr: {
+    /**
+     * macOS key code for the keystroke the daemon synthesizes when
+     * the Stream Deck Wispr Flow action is pressed. Must match the
+     * hotkey the user has assigned in Wispr Flow → Settings →
+     * Shortcuts → Hands-free. Defaults to 80 (F19): no Mac keyboard
+     * generates F19 in hardware, so it can't clash with anything
+     * the user types. Override via `[wispr] hotkey = 79` (F18) etc.
+     */
+    hotkey: number;
+  };
 }
 
 const HOME = homedir();
@@ -39,6 +50,9 @@ export const DEFAULT_CONFIG: Config = {
   plan: {
     enabled: true,
     pollIntervalMs: 60_000,
+  },
+  wispr: {
+    hotkey: 80,
   },
 };
 
@@ -81,6 +95,7 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
   const sessionsSection = (parsed.sessions ?? {}) as Record<string, unknown>;
   const loggingSection = (parsed.logging ?? {}) as Record<string, unknown>;
   const planSection = (parsed.plan ?? {}) as Record<string, unknown>;
+  const wisprSection = (parsed.wispr ?? {}) as Record<string, unknown>;
 
   const httpPort = daemonSection.http_port ?? DEFAULT_CONFIG.daemon.httpPort;
   if (!isPositiveInt(httpPort)) {
@@ -111,6 +126,11 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
     throw new Error(`${path}: plan.poll_interval_ms must be a positive integer`);
   }
 
+  const wisprHotkey = wisprSection.hotkey ?? DEFAULT_CONFIG.wispr.hotkey;
+  if (!isPositiveInt(wisprHotkey)) {
+    throw new Error(`${path}: wispr.hotkey must be a positive integer (macOS key code)`);
+  }
+
   const stringOrDefault = (v: unknown, fallback: string): string =>
     typeof v === "string" ? expandTilde(v) : fallback;
 
@@ -127,6 +147,9 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
     plan: {
       enabled: planEnabled,
       pollIntervalMs,
+    },
+    wispr: {
+      hotkey: wisprHotkey,
     },
   };
 }
