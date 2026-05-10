@@ -54,9 +54,33 @@ async function main(): Promise<void> {
       // "assistive access" is the same condition.
       if (trimmedErr.includes("-1719") || /assistive access/i.test(trimmedErr)) {
         console.log(`accessibility self-test: DENIED — ${trimmedErr}`);
-        console.log(
-          "  → System Settings → Privacy & Security → Accessibility → enable claudedeck-daemon (remove + re-add if hash changed).",
-        );
+        // Pop the Accessibility pane automatically — no point making
+        // the user dig through System Settings for a permission they
+        // need to fix right now. Reuse the outer-scope `spawn` (we
+        // imported it for the probe itself); detached so daemon
+        // stays alive if `open` errors (e.g. user closed UI session).
+        try {
+          const panelProc = spawn(
+            "open",
+            ["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
+            { detached: true, stdio: "ignore" },
+          );
+          panelProc.unref();
+        } catch {
+          // best-effort; don't crash if `open` is missing
+        }
+        const uid = process.getuid?.() ?? 501;
+        const execPath = process.execPath;
+        console.log("");
+        console.log("  ┌─ To fix Accessibility ─────────────────────────────────────");
+        console.log("  │ 1. Add this path to the Accessibility list (just opened):");
+        console.log(`  │      ${execPath}`);
+        console.log(`  │    If it's already there, REMOVE it and re-add via the +`);
+        console.log(`  │    button — toggle-off-on doesn't refresh the csreq cache.`);
+        console.log("  │ 2. Toggle the entry ON.");
+        console.log("  │ 3. Re-trigger the daemon so it picks up the grant:");
+        console.log(`  │      launchctl kickstart -k gui/${uid}/com.nickboy.claudedeck`);
+        console.log("  └────────────────────────────────────────────────────────────");
         return;
       }
       console.log(
