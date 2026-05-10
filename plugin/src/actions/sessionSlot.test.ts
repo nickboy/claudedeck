@@ -217,7 +217,7 @@ describe("renderSessionSlotImage — context donut", () => {
     // No circle markup is added beyond the dim glyph (which only
     // appears when dim=true), so look for the donut's positioning
     // hint — the cx/cy at (36, 46).
-    expect(url).not.toContain(encodeURIComponent('cy="46"'));
+    expect(url).not.toContain(encodeURIComponent('cy="40"'));
   });
 
   test("donut SVG includes the threshold color when percent present", () => {
@@ -229,7 +229,7 @@ describe("renderSessionSlotImage — context donut", () => {
     });
     expect(url).toContain(encodeURIComponent("#f9e2af"));
     // Track + arc both centered at (36, 46) with r=18.
-    expect(url).toContain(encodeURIComponent('cy="46"'));
+    expect(url).toContain(encodeURIComponent('cy="40"'));
     expect(url).toContain(encodeURIComponent('r="18"'));
     // % label sits at the donut's centre.
     expect(url).toContain(encodeURIComponent("60%"));
@@ -258,7 +258,7 @@ describe("renderSessionSlotImage — context donut", () => {
       contextFillColor: "#f9e2af",
     });
     expect(url).not.toContain(encodeURIComponent("#f9e2af"));
-    expect(url).not.toContain(encodeURIComponent('cy="46"'));
+    expect(url).not.toContain(encodeURIComponent('cy="40"'));
   });
 
   test("100% draws a full ring (dashoffset = 0)", () => {

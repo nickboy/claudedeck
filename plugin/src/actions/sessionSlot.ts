@@ -131,8 +131,10 @@ export function renderSessionSlotImage(render: {
 
   // Donut ring reflecting context-window % when known. Visual
   // language matches the Plan Usage key (which uses the same arc).
-  // Centered at (36, 46) — slightly biased to the bottom-center so
-  // the SDK-rendered title stays legible above. Big % text in the
+  // Centered at (36, 40) — biased a hair below true geometric centre
+  // (cy=36) so the donut leaves a tiny breathing margin under the
+  // SDK-rendered title (which lives at the top edge of the button
+  // per the manifest's `TitleAlignment: "top"`). Big % text in the
   // donut centre carries the number so the user sees it at a
   // glance instead of having to read a thin bar.
   //
@@ -143,7 +145,7 @@ export function renderSessionSlotImage(render: {
   let donut = "";
   if (!render.dim && typeof render.contextFillPercent === "number" && render.contextFillColor) {
     const cx = 36;
-    const cy = 46;
+    const cy = 40;
     const r = 18;
     const circumference = 2 * Math.PI * r; // ~113.10
     const visibleFraction = Math.max(0, Math.min(100, render.contextFillPercent)) / 100;
