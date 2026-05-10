@@ -33,26 +33,51 @@ export interface SlotSpec {
   row: number;
   uuid: string;
   name: string;
+  /**
+   * Stream Deck's built-in page-nav actions render their title from
+   * the system (e.g. "1/3") when LinkedTitle is true. Our plugin
+   * actions, on the other hand, want to be the sole title source —
+   * see the LinkedTitle false comment in buildProfileManifests.
+   */
+  linkedTitle?: boolean;
 }
 
+// Stream Deck's built-in page navigation actions. Bottom-left and
+// bottom-right of the MK.2 cycle through the profile's pages so the
+// user can host additional content (other plugins, custom keys) on
+// subsequent pages alongside ClaudeDeck's main layout.
+//
+// UUIDs verified against the user's own existing profile at
+// ~/Library/Application Support/com.elgato.StreamDeck/ProfilesV2/.
+const PAGE_PREVIOUS_UUID = "com.elgato.streamdeck.page.previous";
+const PAGE_NEXT_UUID = "com.elgato.streamdeck.page.next";
+
 export const DEFAULT_LAYOUT: readonly SlotSpec[] = [
+  // Row 0 (5): session slots. Was rows 0+1 before the 5-session
+  // overhaul; daemon's MAX_SESSIONS now matches.
   ...Array.from({ length: 5 }, (_, col) => ({
     col,
     row: 0,
     uuid: "com.nickboy.claudedeck.session-slot",
     name: "Session Slot",
   })),
-  ...Array.from({ length: 5 }, (_, col) => ({
-    col,
-    row: 1,
-    uuid: "com.nickboy.claudedeck.session-slot",
-    name: "Session Slot",
-  })),
-  { col: 0, row: 2, uuid: "com.nickboy.claudedeck.permission.yes", name: "Permission — Yes" },
-  { col: 1, row: 2, uuid: "com.nickboy.claudedeck.permission.no", name: "Permission — No" },
-  { col: 2, row: 2, uuid: "com.nickboy.claudedeck.permission.always", name: "Permission — Always" },
-  { col: 3, row: 2, uuid: "com.nickboy.claudedeck.plan-usage", name: "Plan Usage" },
-  { col: 4, row: 2, uuid: "com.nickboy.claudedeck.menu", name: "Menu" },
+  // Row 1 (5): permission keys + Wispr Flow + Plan Usage. Wispr
+  // Flow now ships in the default layout (was dragged manually
+  // before PR #48 graduated to a permanent feature).
+  { col: 0, row: 1, uuid: "com.nickboy.claudedeck.permission.yes", name: "Permission — Yes" },
+  { col: 1, row: 1, uuid: "com.nickboy.claudedeck.permission.no", name: "Permission — No" },
+  { col: 2, row: 1, uuid: "com.nickboy.claudedeck.permission.always", name: "Permission — Always" },
+  { col: 3, row: 1, uuid: "com.nickboy.claudedeck.wispr-flow", name: "Wispr Flow" },
+  { col: 4, row: 1, uuid: "com.nickboy.claudedeck.plan-usage", name: "Plan Usage" },
+  // Row 2 (3 used + 2 empty): page nav at the corners with Menu in
+  // the middle. Cols 1 and 3 are intentionally omitted from the
+  // Actions map — Stream Deck renders them as blank keys so the
+  // user can drop their own actions there if they want.
+  { col: 0, row: 2, uuid: PAGE_PREVIOUS_UUID, name: "Previous Page", linkedTitle: true },
+  { col: 1, row: 2, uuid: "com.nickboy.claudedeck.arrow-up", name: "Arrow Up" },
+  { col: 2, row: 2, uuid: "com.nickboy.claudedeck.menu", name: "Menu" },
+  { col: 3, row: 2, uuid: "com.nickboy.claudedeck.arrow-down", name: "Arrow Down" },
+  { col: 4, row: 2, uuid: PAGE_NEXT_UUID, name: "Next Page", linkedTitle: true },
 ] as const;
 
 export interface ActionEntry {
@@ -107,9 +132,10 @@ export function buildProfileManifests(
       ActionID: NULL_UUID,
       // LinkedTitle + hardcoded States[0].Title would lock the title to
       // the profile value and silently drop plugin.setTitle() calls on
-      // some Stream Deck.app builds. Leave states minimal so the plugin
-      // is the sole title source.
-      LinkedTitle: false,
+      // some Stream Deck.app builds. Plugin actions stay false; page-
+      // nav (system) actions opt in via slot.linkedTitle so their
+      // system-rendered titles ("1/3") show up.
+      LinkedTitle: slot.linkedTitle === true,
       Name: slot.name,
       Resources: null,
       Settings: {},

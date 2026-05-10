@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from "bun";
+import { type ArrowDirection, runArrowKey } from "./arrowKeyTrigger";
 import { type JumpTarget, runJump } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
@@ -82,6 +83,12 @@ export interface ServerOptions {
    * launching `open`.
    */
   triggerWispr?: (action: TriggerAction) => void;
+  /**
+   * Side-effect invoked when a plugin sends `arrow:up` or
+   * `arrow:down`. Synthesizes an arrow keystroke into the focused
+   * app via osascript. Tests inject a stub.
+   */
+  triggerArrow?: (direction: ArrowDirection) => void;
 }
 
 export interface PtyHolderInfo {
@@ -124,6 +131,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const version = opts.version ?? "0.0.0";
   const focusApp = opts.focusApp ?? runJump;
   const triggerWispr = opts.triggerWispr ?? ((action: TriggerAction) => runWisprTrigger(action));
+  const triggerArrow = opts.triggerArrow ?? ((direction: ArrowDirection) => runArrowKey(direction));
   const sockets = new Set<ServerWebSocket<WsData>>();
   // Per-session PTY-holder registry. Populated when a `claudedeck
   // claude` process sends `pty-holder:register` over its WS. Keyed by
@@ -427,6 +435,16 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         if (cmd.type === "wispr-flow:stop") {
           console.log("ws-cmd wispr-flow:stop");
           triggerWispr("stop");
+          return;
+        }
+        if (cmd.type === "arrow:up") {
+          console.log("ws-cmd arrow:up");
+          triggerArrow("up");
+          return;
+        }
+        if (cmd.type === "arrow:down") {
+          console.log("ws-cmd arrow:down");
+          triggerArrow("down");
           return;
         }
 

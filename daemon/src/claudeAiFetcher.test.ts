@@ -107,6 +107,57 @@ describe("parsePlanUsageResponse", () => {
     );
     expect(snap.metrics.find((m) => m.key === "extraUsage")?.detail).toBe("off");
   });
+
+  test("generic weekly buckets are surfaced via the heuristic pass", () => {
+    // "weekly_claude_design" — the bucket Anthropic added recently
+    // and which we hadn't mapped explicitly. Heuristic catches any
+    // key matching /weekly/i with a parseable utilization payload.
+    const snap = parsePlanUsageResponse(
+      {
+        five_hour: { utilization: 10 },
+        weekly_claude_design: { utilization: 51, resets_at: "2026-05-17T00:00:00Z" },
+        weekly_sonnet_only: { utilization: 30 },
+      },
+      1,
+    );
+    const weekly = snap.metrics.filter((m) => m.key === "weeklyOther");
+    expect(weekly).toHaveLength(2);
+    // Labels are humanised from the raw key name.
+    expect(weekly.map((m) => m.label).sort()).toEqual([
+      "Weekly Claude Design",
+      "Weekly Sonnet Only",
+    ]);
+    expect(weekly.find((m) => m.label === "Weekly Claude Design")?.percentUsed).toBe(51);
+  });
+
+  test("heuristic does NOT double-count keys already consumed by explicit handlers", () => {
+    // A future-proof: if Anthropic renames seven_day to something
+    // like seven_day_weekly we'd want to keep the explicit handler,
+    // not pick the same bucket up twice via the heuristic. Verify
+    // the explicit path's consumedKeys gate works.
+    const snap = parsePlanUsageResponse(
+      {
+        seven_day: { utilization: 22 },
+        weekly_design: { utilization: 51 },
+      },
+      1,
+    );
+    expect(snap.metrics.find((m) => m.key === "sevenDay")?.percentUsed).toBe(22);
+    const weekly = snap.metrics.filter((m) => m.key === "weeklyOther");
+    expect(weekly).toHaveLength(1);
+    expect(weekly[0]?.label).toBe("Weekly Design");
+  });
+
+  test("heuristic skips weekly-named keys whose value isn't a parseable bucket", () => {
+    const snap = parsePlanUsageResponse(
+      {
+        weekly_meta: "this isn't a bucket", // not an object → skip
+        weekly_no_utilization: { foo: "bar" }, // no usable percent → skip
+      },
+      1,
+    );
+    expect(snap.metrics.filter((m) => m.key === "weeklyOther")).toHaveLength(0);
+  });
 });
 
 describe("makeClaudeAiFetcher integration", () => {

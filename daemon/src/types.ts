@@ -81,7 +81,15 @@ export interface PendingPermissionSnapshot {
   hookEventName: string;
 }
 
-export type PlanMetricKey = "fiveHour" | "sevenDay" | "extraUsage";
+/**
+ * `weeklyOther` is a catch-all for any weekly bucket Anthropic
+ * surfaces that we haven't explicitly mapped yet (e.g. Claude
+ * Design's weekly limit, which we only learned about post-PR #49).
+ * Surfaced via the generic pass in `claudeAiFetcher.ts`. Once a
+ * specific bucket has been observed and named in production logs
+ * it gets promoted to a first-class key here.
+ */
+export type PlanMetricKey = "fiveHour" | "sevenDay" | "extraUsage" | "weeklyOther";
 
 export interface PlanMetric {
   key: PlanMetricKey;
@@ -209,6 +217,20 @@ export type WsCommand =
    * side, where it belongs.
    */
   | { type: "wispr-flow:start" }
-  | { type: "wispr-flow:stop" };
+  | { type: "wispr-flow:stop" }
+  /**
+   * Plugin → daemon: synthesize an arrow keystroke into whatever app
+   * currently has focus (typically Ghostty + Claude Code). Lets the
+   * user scroll Claude Code's option-list prompts from the Stream
+   * Deck without alt-tabbing to the terminal. Plain arrow keys
+   * aren't hotkeys — they go straight to the focused window via
+   * the OS input dispatch, no WindowServer hotkey filter to fight.
+   */
+  | { type: "arrow:up" }
+  | { type: "arrow:down" };
 
-export const MAX_SESSIONS = 10;
+// Default LRU cap on tracked Claude Code sessions. Matches the
+// shipped Stream Deck profile, which arranges five slot keys
+// across row 0 only (was 10 across rows 0+1). Users can still bump
+// it via `[sessions] max = N` in `~/.claudedeck/config.toml`.
+export const MAX_SESSIONS = 5;

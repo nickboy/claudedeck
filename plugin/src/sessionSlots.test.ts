@@ -98,25 +98,26 @@ describe("SessionSlotManager.slotOf / sessionAt", () => {
 describe("SessionSlotManager LRU eviction", () => {
   test("eviction drops the least-recently-active session when full", () => {
     const mgr = makeMgr();
-    for (let i = 0; i < 10; i++) {
-      // s0 is oldest (lastActivityAt=100), s9 is newest (lastActivityAt=190).
+    // Cap is MAX_SESSIONS = 5 after the layout overhaul.
+    for (let i = 0; i < 5; i++) {
+      // s0 is oldest, s4 is newest.
       mgr.upsert(makeSnap(`s${i}`, 100 + i * 10));
     }
-    expect(mgr.size()).toBe(10);
-    mgr.upsert(makeSnap("s10", 500));
+    expect(mgr.size()).toBe(5);
+    mgr.upsert(makeSnap("s5", 500));
     expect(mgr.slotOf("s0")).toBeUndefined();
-    expect(mgr.slotOf("s10")).toBeDefined();
-    expect(mgr.size()).toBe(10);
+    expect(mgr.slotOf("s5")).toBeDefined();
+    expect(mgr.size()).toBe(5);
   });
 
   test("eviction emits the 'evicted' event with the dropped sessionId", () => {
     const mgr = makeMgr();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 5; i++) {
       mgr.upsert(makeSnap(`s${i}`, 100 + i * 10));
     }
     const listener = mock();
     mgr.on("evicted", listener);
-    mgr.upsert(makeSnap("s10", 500));
+    mgr.upsert(makeSnap("s5", 500));
     expect(listener).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledWith("s0");
   });
@@ -135,16 +136,16 @@ describe("SessionSlotManager LRU eviction", () => {
 
   test("updating an existing session refreshes its lastActivityAt so it survives eviction", () => {
     const mgr = makeMgr();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 5; i++) {
       mgr.upsert(makeSnap(`s${i}`, 100 + i * 10));
     }
     // Touch s0 so it's no longer the oldest.
     mgr.upsert(makeSnap("s0", 999));
-    mgr.upsert(makeSnap("s10", 1000));
+    mgr.upsert(makeSnap("s5", 1000));
     expect(mgr.slotOf("s0")).toBeDefined();
     // s1 was next-oldest → evicted.
     expect(mgr.slotOf("s1")).toBeUndefined();
-    expect(mgr.slotOf("s10")).toBeDefined();
+    expect(mgr.slotOf("s5")).toBeDefined();
   });
 
   test("upsert on a non-full manager does NOT emit evicted", () => {

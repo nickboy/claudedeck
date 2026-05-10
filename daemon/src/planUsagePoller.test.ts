@@ -204,3 +204,113 @@ describe("PlanUsagePoller", () => {
     expect(timers.callCount()).toBe(1);
   });
 });
+
+describe("PlanUsagePoller exponential backoff", () => {
+  /**
+   * Track every interval registered + cleared so we can assert that
+   * the poller re-arms with a longer interval after each consecutive
+   * error and snaps back to the base interval on the first success.
+   */
+  function makeBackoffTimers(): {
+    setIntervalImpl: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+    clearIntervalImpl: (h: ReturnType<typeof setTimeout>) => void;
+    intervals: number[];
+    tickAll: () => Promise<void>;
+  } {
+    const intervals: number[] = [];
+    let currentCb: (() => void) | null = null;
+    const handle = { dummy: true } as unknown as ReturnType<typeof setTimeout>;
+    return {
+      setIntervalImpl: (fn, ms) => {
+        currentCb = fn;
+        intervals.push(ms);
+        return handle;
+      },
+      clearIntervalImpl: () => {
+        currentCb = null;
+      },
+      intervals,
+      tickAll: async () => {
+        if (!currentCb) throw new Error("no interval armed");
+        await currentCb();
+        // microtask flush so the async tick body completes before the
+        // next call sees stale state.
+        await new Promise((r) => setTimeout(r, 0));
+      },
+    };
+  }
+
+  test("consecutive errors escalate the interval 2× each tick (capped at 10 min)", async () => {
+    const timers = makeBackoffTimers();
+    const poller = new PlanUsagePoller({
+      fetcher: async () => ({ error: "HTTP 429" }),
+      intervalMs: 60_000, // 1 min base, mirrors production
+      clock: () => 0,
+      setIntervalImpl: timers.setIntervalImpl,
+      clearIntervalImpl: timers.clearIntervalImpl,
+    });
+    // EventEmitter throws an unhandled-error if `error` is emitted
+    // without a listener. Subscribe a noop so the test doesn't
+    // explode on the first emit.
+    poller.on("error", () => {});
+    poller.start();
+    // Initial start() armed at base interval before the immediate
+    // tick fired — the first tick is in flight and will update cadence.
+    await new Promise((r) => setTimeout(r, 0));
+    // After immediate tick (error #1): 2× base = 120000
+    expect(timers.intervals.at(-1)).toBe(120_000);
+    // Drive subsequent ticks, each compounding.
+    await timers.tickAll();
+    expect(timers.intervals.at(-1)).toBe(240_000); // 4×
+    await timers.tickAll();
+    expect(timers.intervals.at(-1)).toBe(480_000); // 8×
+    // Cap at 10 min (600_000) after enough errors. 16× = 960000 > cap.
+    await timers.tickAll();
+    expect(timers.intervals.at(-1)).toBe(600_000);
+    await timers.tickAll();
+    expect(timers.intervals.at(-1)).toBe(600_000); // stays capped
+  });
+
+  test("a successful tick after errors resets cadence to base interval", async () => {
+    const timers = makeBackoffTimers();
+    let nthCall = 0;
+    const poller = new PlanUsagePoller({
+      fetcher: async () => {
+        nthCall += 1;
+        if (nthCall <= 2) return { error: "HTTP 429" };
+        return sampleSnapshot;
+      },
+      intervalMs: 60_000,
+      clock: () => 0,
+      setIntervalImpl: timers.setIntervalImpl,
+      clearIntervalImpl: timers.clearIntervalImpl,
+    });
+    poller.on("error", () => {});
+    poller.start();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(timers.intervals.at(-1)).toBe(120_000); // after error 1
+    await timers.tickAll();
+    expect(timers.intervals.at(-1)).toBe(240_000); // after error 2
+    await timers.tickAll();
+    // Third tick succeeds → cadence resets to base.
+    expect(timers.intervals.at(-1)).toBe(60_000);
+  });
+
+  test("zero errors keep the original interval (no spurious re-arm)", async () => {
+    const timers = makeBackoffTimers();
+    const poller = new PlanUsagePoller({
+      fetcher: async () => sampleSnapshot,
+      intervalMs: 60_000,
+      clock: () => 0,
+      setIntervalImpl: timers.setIntervalImpl,
+      clearIntervalImpl: timers.clearIntervalImpl,
+    });
+    poller.start();
+    await new Promise((r) => setTimeout(r, 0));
+    // Only one setInterval call — base interval, no backoff re-arm.
+    expect(timers.intervals).toEqual([60_000]);
+    await timers.tickAll();
+    await timers.tickAll();
+    expect(timers.intervals).toEqual([60_000]);
+  });
+});

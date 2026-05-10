@@ -116,34 +116,34 @@ describe("StateStore.focus", () => {
   });
 });
 
-describe("StateStore LRU eviction at 10 sessions", () => {
-  test("11th registration evicts oldest-inactive session", () => {
+describe("StateStore LRU eviction at MAX_SESSIONS", () => {
+  test("(N+1)th registration evicts oldest-inactive session", () => {
     let t = 1000;
     const store = new StateStore({ now: () => t });
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 5; i++) {
       t += 10;
       store.register({ sessionId: `s${i}`, cwd: `/p${i}` });
     }
-    // Bump s5's activity so it isn't the oldest.
+    // Bump s3's activity so it isn't the oldest.
     t += 100;
-    store.update("s5", { state: "thinking" });
+    store.update("s3", { state: "thinking" });
     t += 10;
-    store.register({ sessionId: "s10", cwd: "/p10" });
+    store.register({ sessionId: "s5", cwd: "/p5" });
     // s0 is now oldest-inactive.
     expect(store.get("s0")).toBeUndefined();
+    expect(store.get("s3")).toBeDefined();
     expect(store.get("s5")).toBeDefined();
-    expect(store.get("s10")).toBeDefined();
-    expect(store.list()).toHaveLength(10);
+    expect(store.list()).toHaveLength(5);
   });
 
   test("eviction emits session:remove", () => {
     const store = makeStore();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 5; i++) {
       store.register({ sessionId: `s${i}`, cwd: "/x" });
     }
     const listener = mock();
     store.on("event", listener);
-    store.register({ sessionId: "s10", cwd: "/x" });
+    store.register({ sessionId: "s5", cwd: "/x" });
     const removed = listener.mock.calls.map((c) => c[0]).filter((e) => e.type === "session:remove");
     expect(removed).toHaveLength(1);
   });
