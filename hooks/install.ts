@@ -275,6 +275,32 @@ function projectRootsToScan(extraProjects: readonly string[]): string[] {
   return roots;
 }
 
+/**
+ * Patch a single project's `.claude/settings.local.json` with the
+ * statusLine forwarder. Returns:
+ *
+ *   - "patched"   — file existed and was modified (or replaced an
+ *                   existing claudedeck-statusline entry)
+ *   - "noop"      — file already had the same scriptPath, no write
+ *   - "skipped"   — user has a custom statusLine; we left it alone
+ *   - "no-file"   — `<project>/.claude/settings.local.json` doesn't
+ *                   exist. The user-level entry (which we always
+ *                   install) covers these projects already.
+ *
+ * Used by daemon's SessionStart handler to auto-patch any project
+ * we hadn't seen at install time. In-memory dedup is the caller's
+ * responsibility (path → result Set).
+ */
+export function patchProjectSettingsAt(
+  projectRoot: string,
+  scriptPath: string,
+  log: (msg: string) => void = (m) => console.log(m),
+): "patched" | "skipped" | "noop" | "no-file" {
+  const settingsPath = join(projectRoot, ".claude", "settings.local.json");
+  if (!existsSync(settingsPath)) return "no-file";
+  return patchProjectSettings(settingsPath, scriptPath, log);
+}
+
 function patchProjectSettings(
   settingsPath: string,
   scriptPath: string,
