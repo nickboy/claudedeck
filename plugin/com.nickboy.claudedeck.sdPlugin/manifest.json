@@ -45,7 +45,7 @@
       "States": [
         {
           "Image": "images/session-slot",
-          "TitleAlignment": "top",
+          "TitleAlignment": "middle",
           "FontSize": 12
         }
       ]

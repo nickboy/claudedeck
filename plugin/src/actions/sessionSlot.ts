@@ -9,18 +9,24 @@ import type { BridgeClient } from "../bridgeClient";
 import type { SessionSlotManager } from "../sessionSlots";
 
 export interface SessionSlotRender {
+  /**
+   * Always empty for active session slots — we draw the name in the
+   * SVG ourselves so the layout (name top, donut middle) survives
+   * regardless of any per-key TitleAlignment override the user
+   * created when first dragging the action onto a button. Stream
+   * Deck app caches per-key title settings, so changing the
+   * manifest default is a no-op for already-placed keys.
+   *
+   * Empty slots still use the SDK title path (the manifest default
+   * is fine when we have nothing to draw on top of state color).
+   */
   title: string;
+  /** The name to render inside the SVG, with focus marker if any. */
+  displayName?: string;
   backgroundHex: string;
   dim: boolean;
   pulse: boolean;
-  /**
-   * Context-window % to draw as a fill bar along the bottom edge of
-   * the slot image. Undefined when the session hasn't reported a
-   * statusline payload yet — render falls back to plain state-color
-   * background.
-   */
   contextFillPercent?: number;
-  /** Threshold-driven bar color. Green/yellow/red. */
   contextFillColor?: string;
 }
 
@@ -78,22 +84,19 @@ export function renderSessionSlot(
 
   const focused = session.sessionId === focusedSessionId;
   const ctx = session.contextUsage;
-  // When a context % is shown, the donut ring carries the number —
-  // keep the title to just the name (single line) so it sits on top
-  // of the button with the donut filling the bottom-center area.
-  // Without context, fall back to the original 10-char name title.
   const charBudget = ctx ? TITLE_MAX_CHARS_WITH_CONTEXT : TITLE_MAX_CHARS;
   const base = basename(session.cwd);
   const truncated = truncate(base, charBudget);
-  const title = focused ? `▸ ${truncated}` : truncated;
+  const displayName = focused ? `▸ ${truncated}` : truncated;
 
   return {
-    title,
+    // Empty SDK title — see SessionSlotRender comment. We draw
+    // displayName in the SVG instead so it lands at y=12 regardless
+    // of any per-key TitleAlignment cached by the Stream Deck app.
+    title: "",
+    displayName,
     backgroundHex: STATE_COLOURS[session.state],
     dim: false,
-    // Keep permission-pending pulse priority; context-threshold pulse
-    // is opt-in (caller decides via threshold tracking) so we don't
-    // double-flash on every refresh once a session passes 90%.
     pulse: session.state === "permission-pending",
     contextFillPercent: ctx?.percentUsed,
     contextFillColor: ctx ? contextBarColor(ctx.percentUsed) : undefined,
@@ -122,6 +125,7 @@ function truncate(s: string, max: number): string {
 export function renderSessionSlotImage(render: {
   backgroundHex: string;
   dim: boolean;
+  displayName?: string;
   contextFillPercent?: number;
   contextFillColor?: string;
 }): string {
@@ -129,14 +133,24 @@ export function renderSessionSlotImage(render: {
     ? `<rect x="12" y="20" width="48" height="32" rx="4" fill="none" stroke="#89b4fa" stroke-width="2"/><text x="36" y="42" font-family="monospace" font-size="14" font-weight="bold" fill="#89b4fa" text-anchor="middle">&gt;_</text>`
     : "";
 
+  // Session name at the very top of the button — drawn in SVG (not
+  // via the SDK title) so its alignment isn't subject to any per-key
+  // TitleAlignment override the user set when first placing the
+  // action. With Stream Deck tilted, the top-row pixels are the
+  // most readable spot. y=14 lands the text baseline well into the
+  // top edge while leaving a tiny breathing margin.
+  const nameOverlay =
+    !render.dim && render.displayName
+      ? `<text x="36" y="14" font-family="-apple-system, sans-serif" font-size="11" font-weight="600" fill="#fff" text-anchor="middle">${escapeForSvg(render.displayName)}</text>`
+      : "";
+
   // Donut ring reflecting context-window % when known. Visual
   // language matches the Plan Usage key (which uses the same arc).
-  // Centered at (36, 40) — biased a hair below true geometric centre
-  // (cy=36) so the donut leaves a tiny breathing margin under the
-  // SDK-rendered title (which lives at the top edge of the button
-  // per the manifest's `TitleAlignment: "top"`). Big % text in the
-  // donut centre carries the number so the user sees it at a
-  // glance instead of having to read a thin bar.
+  // Centered at (36, 44) — vertically positioned so the ring sits
+  // BELOW the y=14 name and a touch above the bottom edge, since
+  // the user reads the deck at a tilt and the bottom rows are the
+  // hardest pixels to see. Big % text in the donut centre carries
+  // the number so the user sees it at a glance.
   //
   // The arc is a stroked circle with stroke-dasharray set to the
   // circumference and stroke-dashoffset sized so the visible portion
@@ -145,7 +159,7 @@ export function renderSessionSlotImage(render: {
   let donut = "";
   if (!render.dim && typeof render.contextFillPercent === "number" && render.contextFillColor) {
     const cx = 36;
-    const cy = 40;
+    const cy = 44;
     const r = 18;
     const circumference = 2 * Math.PI * r; // ~113.10
     const visibleFraction = Math.max(0, Math.min(100, render.contextFillPercent)) / 100;
@@ -160,8 +174,20 @@ export function renderSessionSlotImage(render: {
       `<text x="${cx}" y="${cy + 5}" font-family="-apple-system, sans-serif" font-size="16" font-weight="bold" fill="#fff" text-anchor="middle">${render.contextFillPercent}%</text>`;
   }
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72"><rect width="72" height="72" fill="${render.backgroundHex}"/>${iconOverlay}${donut}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72"><rect width="72" height="72" fill="${render.backgroundHex}"/>${iconOverlay}${donut}${nameOverlay}</svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+// XML-escape session names that might contain `<`/`>`/`&` so the SVG
+// stays valid. Cwd basenames are user-controlled (project folder
+// names), so we can't trust them blindly.
+function escapeForSvg(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
 /* ----------------------------------------------------------------------
