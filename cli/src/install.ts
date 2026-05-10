@@ -24,6 +24,48 @@ export const DAEMON_BUNDLE_ID = "com.nickboy.claudedeck.daemon";
 /** The .app bundle directory name under binDir. */
 export const DAEMON_APP_NAME = "ClaudeDeckDaemon.app";
 
+/**
+ * Common Name on the user's self-signed code-signing cert in
+ * Keychain Access. When present, install signs with this cert
+ * instead of ad-hoc. The cert's stable identity in the user's
+ * Keychain means the daemon's csreq (designated requirement) is
+ * also stable across rebuilds — so macOS TCC's Accessibility
+ * grant survives `./install.sh` re-runs.
+ *
+ * Without this cert, ad-hoc signing pins the csreq to the
+ * binary's cdhash, which changes every rebuild → TCC grant resets
+ * → user has to re-grant after every install. See
+ * `docs/2026-05-10-codesign-tcc-persistence.md` for the cert
+ * creation walkthrough.
+ *
+ * Pattern borrowed from yabai / skhd / AeroSpace — all use the
+ * same "self-signed Keychain cert" workaround for ad-hoc daemons
+ * that need persistent TCC grants without enrolling in the Apple
+ * Developer Program.
+ */
+export const SIGNING_CERT_NAME = "ClaudeDeck Code Signing";
+
+/**
+ * Probe `security find-identity` for our cert. Returns the cert
+ * common name when found (caller passes it to `codesign --sign`),
+ * or `null` for the ad-hoc fallback.
+ */
+export async function findSigningCert(): Promise<string | null> {
+  try {
+    const proc = Bun.spawn(["security", "find-identity", "-v", "-p", "codesigning"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = await new Response(proc.stdout).text();
+    await proc.exited;
+    return out.includes(SIGNING_CERT_NAME) ? SIGNING_CERT_NAME : null;
+  } catch {
+    // `security` missing or refused — surface ad-hoc fallback rather
+    // than crashing the install.
+    return null;
+  }
+}
+
 export type Compiler = (entry: string, outfile: string) => Promise<number>;
 export type Codesigner = (path: string) => Promise<number>;
 export type Launchctl = (args: readonly string[]) => Promise<{ stdout: string; exitCode: number }>;
@@ -68,16 +110,16 @@ const defaultCompiler: Compiler = async (entry, outfile) => {
 };
 
 const defaultCodesigner: Codesigner = async (path) => {
-  // `--deep` so .app bundles get their nested Mach-O signed too.
-  // `--identifier` pins the codesign identifier across rebuilds, so
-  // macOS TCC (Privacy & Security → Accessibility) keeps the user's
-  // grant alive between rebuilds. Without it, ad-hoc signing derives
-  // the identifier from the binary's SHA-1, which changes every
-  // build and invalidates prior grants — symptom: jump-to-tab clicks
-  // silently fail with -1719 "osascript is not allowed assistive
-  // access" after every rebuild.
+  // Prefer the user's self-signed Keychain cert when present — the
+  // csreq it produces is stable across rebuilds so TCC grants
+  // (Accessibility) survive `./install.sh` re-runs. Ad-hoc fallback
+  // pins csreq to cdhash, which changes every build and forces
+  // re-grant. `--identifier` is set unconditionally; it survives
+  // the rebuild on the cert path and is harmless on the ad-hoc path.
+  const cert = await findSigningCert();
+  const signArg = cert ?? "-";
   const proc = Bun.spawn(
-    ["codesign", "--sign", "-", "--force", "--deep", "--identifier", DAEMON_BUNDLE_ID, path],
+    ["codesign", "--sign", signArg, "--force", "--deep", "--identifier", DAEMON_BUNDLE_ID, path],
     { stdout: "pipe", stderr: "pipe" },
   );
   return await proc.exited;
@@ -174,6 +216,34 @@ export async function runInstall(opts: InstallOptions, io: CliIO): Promise<numbe
 
   io.stdout(`writing Info.plist → ${daemonAppPlist}\n`);
   writeFileSync(daemonAppPlist, buildDaemonInfoPlist());
+
+  // Surface which signing path the codesigner is about to take.
+  // Test injections set their own codesigner and bypass this probe —
+  // we only run it in production (i.e. when the caller didn't override).
+  if (!opts.codesigner) {
+    const cert = await findSigningCert();
+    if (cert) {
+      io.stdout(`signed-with: ${cert} (TCC grant survives rebuilds)\n`);
+    } else {
+      io.stdout("signed-with: ad-hoc (Accessibility will reset on rebuild)\n");
+      io.stderr(
+        [
+          "",
+          "⚠️  Ad-hoc codesign — macOS TCC will invalidate the Accessibility",
+          "    grant on every `./install.sh`. To make it persistent (one-time,",
+          "    ~3 min):",
+          "      1. Keychain Access → Certificate Assistant → Create a Certificate…",
+          "      2. Name: ClaudeDeck Code Signing",
+          "      3. Identity Type: Self Signed Root",
+          "      4. Certificate Type: Code Signing  (do NOT 'Override Defaults')",
+          "      5. Re-run ./install.sh — output will switch to",
+          "         `signed-with: ClaudeDeck Code Signing`.",
+          "    Full writeup: docs/2026-05-10-codesign-tcc-persistence.md",
+          "",
+        ].join("\n"),
+      );
+    }
+  }
 
   // Sign the .app bundle (not just the inner Mach-O). `--deep` cascades
   // the signature to the embedded executable so launchd is happy and
