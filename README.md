@@ -88,6 +88,29 @@ claudedeck status           # GET /health on the live daemon
 Once at least one **newly-opened** Claude Code session has exchanged
 a message, `claudedeck status` will show `sessions >= 1`.
 
+## What the Plan Usage key shows (and what it doesn't)
+
+The Stream Deck "Plan Usage" key shows your **account-level Claude
+Max allowances**, fetched from `https://api.anthropic.com/api/oauth/usage`
+every 60 seconds:
+
+- `5h session` — current 5-hour rolling bucket usage
+- `7d all models` — 7-day rolling bucket usage
+- `extra credits` — paid extra-usage credits (if enabled)
+
+Press the key to cycle between the three. Auth is automatic — the
+daemon reads the OAuth token Claude Code stored in your macOS Keychain
+during `claude login`. If polling fails (token expired, network down),
+the key shows `plan / error: <reason>` instead of stale data.
+
+This is **not** the same as the context-window indicator in Claude
+Code's status bar. That status bar tracks the **current
+conversation's** token fill (per-session, changes every turn).
+Plan Usage tracks **the account's allowance buckets** (slow-moving
+totals that reset on Anthropic's schedule, not per-conversation).
+ClaudeDeck does not currently expose context-window usage — track the
+[issue](https://github.com/nickboy/claudedeck/issues) if you want it.
+
 ## Pause / resume
 
 Sometimes you want ClaudeDeck out of the picture without going

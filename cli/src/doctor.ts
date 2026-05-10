@@ -53,14 +53,28 @@ export async function checkDaemonRunning(opts: DaemonRunningOpts): Promise<Docto
   }
 }
 
+/**
+ * One entry inside `hooks[<event>][N].hooks[]`. Either a legacy command
+ * hook (`type: "command"`, with a `command` string we tag with
+ * `CLAUDEDECK_HOOK_TAG`) or an http hook (`type: "http"`, with a `url`
+ * pointing at the daemon's `/hooks/<event>` endpoint). Both forms are
+ * "ours" — the doctor check needs to recognise either, otherwise an
+ * http-installed setup looks broken.
+ */
+type SettingsHookEntry = {
+  type?: string;
+  command?: string;
+  url?: string;
+};
+
 export function checkHooksInstalled(settingsPath: string): DoctorResult {
   if (!existsSync(settingsPath)) {
     return { name: "hooks-installed", ok: false, detail: `missing ${settingsPath}` };
   }
-  let parsed: { hooks?: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+  let parsed: { hooks?: Record<string, Array<{ hooks: SettingsHookEntry[] }>> };
   try {
     parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as {
-      hooks?: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+      hooks?: Record<string, Array<{ hooks: SettingsHookEntry[] }>>;
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -74,15 +88,28 @@ export function checkHooksInstalled(settingsPath: string): DoctorResult {
   const missing: string[] = [];
   for (const event of HOOK_EVENTS) {
     const entries = hooks[event] ?? [];
-    const hasOurs = entries
-      .flatMap((e) => e.hooks)
-      .some((h) => h.command.includes(CLAUDEDECK_HOOK_TAG));
+    const hasOurs = entries.flatMap((e) => e.hooks).some((h) => isClaudeDeckHook(h, event));
     if (!hasOurs) missing.push(event);
   }
   if (missing.length > 0) {
     return { name: "hooks-installed", ok: false, detail: `missing events: ${missing.join(", ")}` };
   }
   return { name: "hooks-installed", ok: true, detail: `all ${HOOK_EVENTS.length} events` };
+}
+
+function isClaudeDeckHook(h: SettingsHookEntry, event: string): boolean {
+  // Legacy command form (pre-PR #6) — tagged via CLAUDEDECK_HOOK_TAG
+  // in the curl invocation.
+  if (typeof h.command === "string" && h.command.includes(CLAUDEDECK_HOOK_TAG)) {
+    return true;
+  }
+  // HTTP form (current) — URL points at the daemon's hook endpoint.
+  // Match on prefix + suffix instead of an exact string so port-overrides
+  // / host-overrides still recognise our hooks.
+  if (typeof h.url === "string") {
+    return h.url.startsWith("http://127.0.0.1") && h.url.endsWith(`/hooks/${event}`);
+  }
+  return false;
 }
 
 export interface LaunchdOpts {

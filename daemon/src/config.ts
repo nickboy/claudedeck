@@ -19,7 +19,6 @@ export interface Config {
   plan: {
     enabled: boolean;
     pollIntervalMs: number;
-    cookiePath: string;
   };
 }
 
@@ -40,7 +39,6 @@ export const DEFAULT_CONFIG: Config = {
   plan: {
     enabled: true,
     pollIntervalMs: 60_000,
-    cookiePath: `${HOME}/.claudedeck/cookie`,
   },
 };
 
@@ -113,13 +111,6 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
     throw new Error(`${path}: plan.poll_interval_ms must be a positive integer`);
   }
 
-  const cookiePathRaw = planSection.cookie_path;
-  if (cookiePathRaw !== undefined && typeof cookiePathRaw !== "string") {
-    throw new Error(`${path}: plan.cookie_path must be a string`);
-  }
-  const cookiePath =
-    typeof cookiePathRaw === "string" ? expandTilde(cookiePathRaw) : DEFAULT_CONFIG.plan.cookiePath;
-
   const stringOrDefault = (v: unknown, fallback: string): string =>
     typeof v === "string" ? expandTilde(v) : fallback;
 
@@ -136,7 +127,6 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
     plan: {
       enabled: planEnabled,
       pollIntervalMs,
-      cookiePath,
     },
   };
 }

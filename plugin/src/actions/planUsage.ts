@@ -20,8 +20,13 @@ export function renderPlanUsage(
 ): PlanUsageRender {
   if (metrics.length === 0) {
     if (lastError) {
+      // 18 chars of error text fits roughly two lines on the MK.2 key
+      // and conveys enough of common reasons (e.g. "access token expired",
+      // "fetch failed: …", "no Claude Code credentials") for the user
+      // to know what action to take. Earlier 12-char limit clipped to
+      // useless prefixes like "access tok…".
       return {
-        title: `plan\nerror: ${truncate(lastError, 12)}`,
+        title: `plan\nerror: ${truncate(lastError, 18)}`,
         highlight: false,
         warn: false,
         alert: true,

@@ -15,14 +15,12 @@ export interface BootstrapOptions {
   version?: string;
   /**
    * Plan-usage poller knobs. Tests typically pass `{ enable: false }` to
-   * avoid reading cookies and hitting the network.
+   * avoid hitting the network.
    */
   plan?: {
     enable?: boolean;
     /** Inject a test fetcher. Defaults to `makeClaudeAiFetcher()`. */
     fetcher?: PlanFetcher;
-    /** Override the cookie path (defaults to `config.plan.cookiePath`). */
-    cookiePath?: string;
     /** Override the interval (defaults to `config.plan.pollIntervalMs`). */
     intervalMs?: number;
   };
@@ -52,7 +50,6 @@ export async function bootstrap(opts: BootstrapOptions): Promise<RunningDaemon> 
     planPoller = new PlanUsagePoller({
       fetcher: opts.plan?.fetcher ?? makeClaudeAiFetcher(),
       intervalMs: opts.plan?.intervalMs ?? config.plan.pollIntervalMs,
-      cookiePath: opts.plan?.cookiePath ?? config.plan.cookiePath,
     });
     wirePlanPollerToBroadcast(planPoller, server);
     planPoller.start();

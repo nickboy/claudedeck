@@ -95,16 +95,12 @@ http_port = 9127
   });
 
   test("plan enabled with injected fetcher → WebSocket receives plan:update", async () => {
-    // A cookie file must exist for the poller to even kick off.
-    const cookiePath = join(dir, "cookie");
-    writeFileSync(cookiePath, "cookie-content");
-
+    // No cookie-file dependency anymore — the poller just starts.
     const running = await bootstrap({
       configPath: join(dir, "missing.toml"),
       port: 0,
       plan: {
         enable: true,
-        cookiePath,
         // Short interval so the WS (connected after start()) still catches a
         // poll within the test window. The initial immediate poll fires
         // before the WS opens, which is realistic — new subscribers only see
@@ -144,14 +140,11 @@ http_port = 9127
   });
 
   test("plan fetcher returning error broadcasts plan:error on WebSocket", async () => {
-    const cookiePath = join(dir, "cookie");
-    writeFileSync(cookiePath, "cookie-content");
     const running = await bootstrap({
       configPath: join(dir, "missing.toml"),
       port: 0,
       plan: {
         enable: true,
-        cookiePath,
         intervalMs: 25,
         fetcher: async () => ({ error: "bad things" }),
       },
