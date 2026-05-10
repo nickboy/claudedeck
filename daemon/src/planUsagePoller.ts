@@ -29,8 +29,11 @@ export interface PlanUsagePollerOptions {
  *   - `setIntervalImpl` / `clearIntervalImpl` — so tests don't need real time.
  *   - `clock` — for deterministic `fetchedAt` stamping by fetchers that want it.
  *
- * Error policy: emit `error` and keep polling. Retry / backoff beyond
- * emit-and-wait-next-tick is Phase 5.3; see docs/deferred.md.
+ * Error policy: emit `error` and keep polling, with exponential
+ * backoff on consecutive failures so HTTP 429 (Anthropic
+ * rate-limiting) doesn't keep hammering at the configured interval.
+ * Backoff escalates 2× per consecutive error capped at MAX_BACKOFF_MS
+ * (10 min); a successful tick resets to the base interval.
  */
 export class PlanUsagePoller extends EventEmitter {
   private readonly fetcher: PlanFetcher;
@@ -39,6 +42,15 @@ export class PlanUsagePoller extends EventEmitter {
   private readonly clearIntervalImpl: ClearIntervalImpl;
   private handle: ReturnType<typeof setInterval> | null = null;
   private running = false;
+  private consecutiveErrors = 0;
+  private currentIntervalMs = 0;
+
+  /**
+   * Cap on the exponential backoff so we never go more than 10 min
+   * between attempts. Aligns with "if you're rate-limited for >10 min
+   * something else is wrong; let the user notice in daemon.log."
+   */
+  private static readonly MAX_BACKOFF_MS = 10 * 60_000;
 
   constructor(opts: PlanUsagePollerOptions) {
     super();
@@ -51,25 +63,60 @@ export class PlanUsagePoller extends EventEmitter {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.currentIntervalMs = this.intervalMs;
     console.log(`plan poller start intervalMs=${this.intervalMs}`);
-    // Fire once immediately so the plugin doesn't wait a full interval for
-    // the first snapshot. Don't await — start() stays sync. Errors from
-    // the fetcher (e.g. Keychain missing, token expired, HTTP 401) flow
-    // through `tick` and surface as `error` events; the poller keeps
-    // ticking so a recovered token re-populates the snapshot at the
-    // next interval.
+    // Fire once immediately so the plugin doesn't wait a full interval
+    // for the first snapshot. Don't await — start() stays sync.
+    // Errors flow through `tick` and bump the backoff counter; the
+    // interval handle is re-armed each time the cadence changes so
+    // 429s don't keep hammering at 60s.
     void this.tick();
-    this.handle = this.setIntervalImpl(() => {
-      void this.tick();
-    }, this.intervalMs);
+    this.scheduleNext();
   }
 
   stop(): void {
+    this.clearTimer();
+    this.running = false;
+  }
+
+  private clearTimer(): void {
     if (this.handle !== null) {
       this.clearIntervalImpl(this.handle);
       this.handle = null;
     }
-    this.running = false;
+  }
+
+  private scheduleNext(): void {
+    this.clearTimer();
+    if (!this.running) return;
+    this.handle = this.setIntervalImpl(() => {
+      void this.tick();
+    }, this.currentIntervalMs);
+  }
+
+  /**
+   * Recompute the cadence after success/failure and re-arm the
+   * interval if it changed. Centralised so the success and error
+   * paths can't drift in the next-interval math.
+   */
+  private updateCadence(success: boolean): void {
+    const previousMs = this.currentIntervalMs;
+    if (success) {
+      this.consecutiveErrors = 0;
+      this.currentIntervalMs = this.intervalMs;
+    } else {
+      this.consecutiveErrors += 1;
+      // 1× → 2× → 4× → 8× ... capped. Math.min on the cap so we never
+      // exceed MAX_BACKOFF_MS even if consecutiveErrors gets large.
+      const factor = 2 ** Math.min(this.consecutiveErrors, 20);
+      this.currentIntervalMs = Math.min(this.intervalMs * factor, PlanUsagePoller.MAX_BACKOFF_MS);
+    }
+    if (this.currentIntervalMs !== previousMs) {
+      console.log(
+        `plan poller backoff: errors=${this.consecutiveErrors} nextTickMs=${this.currentIntervalMs}`,
+      );
+      this.scheduleNext();
+    }
   }
 
   private async tick(): Promise<void> {
@@ -81,15 +128,18 @@ export class PlanUsagePoller extends EventEmitter {
       if ("error" in result) {
         console.log(`plan:error reason=${result.error}`);
         this.emit("error", result.error);
+        this.updateCadence(false);
         return;
       }
       const summary = result.metrics.map((m) => `${m.key}=${Math.round(m.percentUsed)}%`).join(" ");
       console.log(`plan:update metrics=${result.metrics.length} ${summary}`);
       this.emit("update", result);
+      this.updateCadence(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.log(`plan:error reason=${msg}`);
       this.emit("error", msg);
+      this.updateCadence(false);
     }
   }
 }
