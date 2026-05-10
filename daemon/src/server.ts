@@ -26,18 +26,12 @@ export interface ServerOptions {
   focusApp?: (target: JumpTarget) => void;
   /**
    * Side-effect invoked when a plugin sends `wispr-flow:trigger`.
-   * Synthesizes the configured hotkey so Wispr Flow's global
-   * hotkey listener fires. Defaults to a closure that calls
-   * `runWisprTrigger(wisprHotkey)` (osascript spawn). Tests inject
-   * a stub to assert the call without spawning AppleScript.
+   * Opens Wispr Flow's `wispr-flow://start-hands-free` deeplink.
+   * Defaults to `runWisprTrigger` which spawns `open` with the URL.
+   * Tests inject a stub to assert the call without launching the
+   * real `open` binary.
    */
   triggerWispr?: () => void;
-  /**
-   * Hotkey combo the default `triggerWispr` synthesizes. Ignored
-   * when `triggerWispr` is overridden. Defaults to `"ctrl+opt+space"`
-   * — the value bootstrap.ts threads through from `config.wispr.hotkey`.
-   */
-  wisprHotkey?: string;
 }
 
 export interface PtyHolderInfo {
@@ -79,8 +73,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const { store } = opts;
   const version = opts.version ?? "0.0.0";
   const focusApp = opts.focusApp ?? runJump;
-  const wisprHotkey = opts.wisprHotkey ?? "ctrl+opt+space";
-  const triggerWispr = opts.triggerWispr ?? (() => runWisprTrigger(wisprHotkey));
+  const triggerWispr = opts.triggerWispr ?? (() => runWisprTrigger());
   const sockets = new Set<ServerWebSocket<WsData>>();
   // Per-session PTY-holder registry. Populated when a `claudedeck
   // claude` process sends `pty-holder:register` over its WS. Keyed by
@@ -354,7 +347,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         // see wisprFlowTrigger.ts for the AppleScript shape and
         // README §Voice input for the user-facing setup.
         if (cmd.type === "wispr-flow:trigger") {
-          console.log(`ws-cmd wispr-flow:trigger hotkey=${wisprHotkey}`);
+          console.log("ws-cmd wispr-flow:trigger");
           triggerWispr();
           return;
         }

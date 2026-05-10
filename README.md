@@ -146,79 +146,63 @@ things back, not `make enable` — see [`scripts/enable.sh`](scripts/enable.sh).
 
 ## Voice dictation (Wispr Flow integration)
 
-ClaudeDeck ships a **Wispr Flow** key that triggers Wispr's hands-free
-dictation in whatever app currently has focus (typically the Ghostty
-tab where Claude Code is running). Wispr does the speech-to-text;
-ClaudeDeck just synthesizes the keystroke that flips Wispr on.
+ClaudeDeck ships a **Wispr Flow** key that opens Wispr Flow's
+hands-free dictation. Wispr handles the speech-to-text; ClaudeDeck
+just sends the start-trigger.
 
-### Why two hotkeys
+### How it works (no hotkey needed)
 
-Wispr Flow's default `Fn` push-to-talk trigger can be pressed by hand,
-but macOS's `Fn` is a hardware-level modifier — no software (including
-AppleScript) can synthesize it. Wispr Flow exposes **separate hotkey
-slots per mode**, so we let the keyboard and the Stream Deck use
-different ones:
+Press the Wispr Flow key → daemon spawns
+`open wispr-flow://start-hands-free` → Wispr Flow's deeplink handler
+invokes the same internal function as the global hotkey. Dictation
+starts in whatever app currently has focus. No keystroke synthesis,
+no Accessibility grant, no Wispr Flow shortcut configuration.
 
-| Slot | Bind to | Used by |
-| --- | --- | --- |
-| Push-to-talk | `Fn` (default — leave alone) | Keyboard thumb tap |
-| **Hands-free** | **`Ctrl+Option+Space`** | **Stream Deck** |
-
-You keep your muscle memory of "tap Fn while typing"; the Stream Deck
-key triggers hands-free toggle (tap to start, tap again to stop) via
-`Ctrl+Option+Space`. That combo is pressable on every Mac keyboard
-(so Wispr's "record hotkey" UI accepts it without Karabiner-style
-remapping) and isn't bound by macOS or common editor / browser
-shortcuts.
+The `wispr-flow://` URL scheme is declared in Wispr Flow's
+`Info.plist` and dispatches via the same state-machine path as the
+hotkey listener (see `docs/2026-05-09-wispr-flow-hotkey-research.md`
+for the deep dive). It's currently undocumented but stable —
+Wispr Flow even emits dedicated analytics events
+(`DeeplinkStartHandsFree`) confirming the handler is intentional.
 
 ### Setup (one-time)
 
-1. Install + launch Wispr Flow.
-2. Wispr Flow Settings → Shortcuts:
-   - **Push-to-talk** — leave at default (`Fn`).
-   - **Hands-free** — Change → press `Ctrl+Option+Space`. The
-     setting UI should show that combo.
-3. Press the **Wispr Flow** key on the Stream Deck. Wispr's dictation
-   indicator appears; speak; tap again to stop.
+1. Install + launch Wispr Flow (App Store or `brew install --cask wispr-flow`).
+2. Drag the **Wispr Flow** action onto a key in the Stream Deck app
+   (under the **Developer Tools** category — that's where ClaudeDeck
+   actions live).
+3. Press it. Speak. Done.
 
-### Override the hotkey
+You can keep your usual Wispr Flow keyboard shortcut (default `Fn`)
+for direct use — the Stream Deck path is independent.
 
-To use a different combo — e.g. if `Ctrl+Option+Space` clashes with a
-window manager you already run — set:
+### Stopping dictation
 
-```toml
-[wispr]
-hotkey = "ctrl+opt+w"
-```
+Three options once you're done:
 
-in `~/.claudedeck/config.toml` and `make disable && make enable` (or
-`launchctl kickstart -k gui/$UID/com.nickboy.claudedeck`) to restart
-the daemon. The same combo must be configured in Wispr Flow's
-hands-free slot.
-
-Combo grammar: `+`-delimited tokens. Modifiers are `cmd` / `ctrl` /
-`opt` / `shift` (`command` / `control` / `option` / `alt` aliases
-also accepted). The final token is a single character (`w`, `;`,
-…), the literal `space`, or a function key `f1` … `f20`. Wispr Flow
-itself requires at least one modifier.
+- Stay silent — Wispr Flow auto-stops on detected silence.
+- Press **Esc** — cancels dictation in most Wispr Flow versions.
+- Press your usual Wispr Flow keyboard shortcut a second time
+  (it toggles).
 
 ### Diagnostic
 
-`tail -f ~/.claudedeck/daemon.log` while pressing the key:
+`tail -f ~/.claudedeck/daemon.log` while pressing the key. Successful
+press logs:
 
-- Success: `ws-cmd wispr-flow:trigger hotkey=ctrl+opt+space` followed
-  by `osascript: wispr trigger sent`.
-- Accessibility missing for keystroke synthesis:
-  `osascript: wispr trigger error 1002: osascript is not allowed to
-  send keystrokes.` macOS gates keystroke synthesis on Accessibility
-  separately from "click menu item" (which is what jump-to-tab uses).
-  Even if Accessibility is already granted to
-  `~/.local/bin/ClaudeDeckDaemon.app`, the keystroke sub-permission
-  may not have propagated. Fix: in System Settings → Privacy &
-  Security → Accessibility, **toggle the ClaudeDeckDaemon entry
-  off and back on**, then `make disable && make enable`.
-- Stale grant after re-sign: same as above; toggling refreshes the
-  TCC entry against the bundle's stable identifier.
+```
+ws-cmd wispr-flow:trigger
+```
+
+If Wispr Flow isn't running, `open` will launch it first (cold start
+~1–2 s) and pass the URL to its `application(_:open:)` — so the first
+press cold-starts; subsequent presses are instant. Add Wispr Flow to
+your macOS Login Items if you'd rather skip the cold start.
+
+If `open` itself errors (e.g. Wispr Flow not installed), the daemon
+log shows `open stderr: …` with the macOS error. The most common cause
+is `wispr-flow://` URL scheme not registered, which means Wispr Flow
+isn't installed at all — install it via App Store or Homebrew.
 
 ## Dev workflow
 

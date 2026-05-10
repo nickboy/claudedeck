@@ -42,7 +42,6 @@ export async function bootstrap(opts: BootstrapOptions): Promise<RunningDaemon> 
     port: opts.port ?? config.daemon.httpPort,
     store,
     version: opts.version,
-    wisprHotkey: config.wispr.hotkey,
   });
 
   const planEnabled = opts.plan?.enable ?? config.plan.enabled;

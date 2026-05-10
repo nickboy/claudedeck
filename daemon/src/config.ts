@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse as parseToml } from "smol-toml";
-import { parseHotkey } from "./wisprFlowTrigger";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -20,24 +19,6 @@ export interface Config {
   plan: {
     enabled: boolean;
     pollIntervalMs: number;
-  };
-  wispr: {
-    /**
-     * Hotkey combo string the daemon synthesizes when the Stream
-     * Deck Wispr Flow action is pressed. Must match the hotkey
-     * assigned in Wispr Flow → Settings → Shortcuts → Hands-free.
-     *
-     * Format: `+`-delimited modifiers and a final key. Modifiers
-     * are `cmd` / `ctrl` / `opt` / `shift` (with `command` /
-     * `control` / `option` / `alt` aliases). Final key is a single
-     * character, `space`, or a function key `f1` … `f20`.
-     *
-     * Default: `"ctrl+opt+space"` — pressable on every Mac keyboard
-     * (so users can record it in Wispr Flow's recording UI without
-     * Karabiner) and unlikely to clash with editor / browser
-     * shortcuts.
-     */
-    hotkey: string;
   };
 }
 
@@ -58,9 +39,6 @@ export const DEFAULT_CONFIG: Config = {
   plan: {
     enabled: true,
     pollIntervalMs: 60_000,
-  },
-  wispr: {
-    hotkey: "ctrl+opt+space",
   },
 };
 
@@ -103,7 +81,6 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
   const sessionsSection = (parsed.sessions ?? {}) as Record<string, unknown>;
   const loggingSection = (parsed.logging ?? {}) as Record<string, unknown>;
   const planSection = (parsed.plan ?? {}) as Record<string, unknown>;
-  const wisprSection = (parsed.wispr ?? {}) as Record<string, unknown>;
 
   const httpPort = daemonSection.http_port ?? DEFAULT_CONFIG.daemon.httpPort;
   if (!isPositiveInt(httpPort)) {
@@ -134,19 +111,6 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
     throw new Error(`${path}: plan.poll_interval_ms must be a positive integer`);
   }
 
-  const wisprHotkey = wisprSection.hotkey ?? DEFAULT_CONFIG.wispr.hotkey;
-  if (typeof wisprHotkey !== "string") {
-    throw new Error(`${path}: wispr.hotkey must be a combo string (e.g. "ctrl+opt+space")`);
-  }
-  try {
-    // Validate at config-load time so a typo surfaces on daemon
-    // startup, not on the first key press.
-    parseHotkey(wisprHotkey);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`${path}: wispr.hotkey ${msg}`);
-  }
-
   const stringOrDefault = (v: unknown, fallback: string): string =>
     typeof v === "string" ? expandTilde(v) : fallback;
 
@@ -163,9 +127,6 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
     plan: {
       enabled: planEnabled,
       pollIntervalMs,
-    },
-    wispr: {
-      hotkey: wisprHotkey,
     },
   };
 }
