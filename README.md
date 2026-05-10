@@ -1,11 +1,39 @@
 # ClaudeDeck
 
-Stream Deck MK.2 plugin + Bun background daemon for monitoring Claude
-Code sessions, relaying permission prompts to physical keys, and showing
-Claude Max plan usage. macOS + Ghostty only.
+[![CI](https://github.com/nickboy/claudedeck/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nickboy/claudedeck/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/nickboy/claudedeck?display_name=tag&sort=semver)](https://github.com/nickboy/claudedeck/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-black?logo=apple)](#requirements)
+[![Bun](https://img.shields.io/badge/Bun-%E2%89%A5%201.3-orange?logo=bun)](https://bun.sh)
+[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript)](tsconfig.json)
+[![Tests](https://img.shields.io/badge/tests-357%20passing-brightgreen)](https://github.com/nickboy/claudedeck/actions/workflows/ci.yml)
 
-**Status:** **v0.1.0** — all 7 phases shipped. Full daemon + Stream
-Deck MK.2 plugin. See [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
+> Stream Deck MK.2 plugin + Bun background daemon for monitoring Claude
+> Code sessions, relaying permission prompts to physical keys, and
+> showing Claude Max plan usage. **macOS + Ghostty only**.
+
+## Highlights
+
+- 🖥️ **Per-session slot** — live state (idle / thinking / tool use /
+  permission pending / done / error) on each Stream Deck key.
+- 📊 **Context window donut** — at-a-glance percentage with threshold
+  colours so you know when to `/compact`.
+- ✅ **Permission gating** — YES / NO / ALWAYS keys round-trip
+  through Claude Code's hook chain and the Claude TUI.
+- ⤴️ **Jump-to-tab** — slot press foregrounds Ghostty and switches to
+  the right tab via AppleScript + System Events.
+- 🎙️ **Wispr Flow trigger** — push-to-talk dictation key (delegates
+  to Wispr Flow's hands-free hotkey, no keystroke synthesis fight).
+- 📈 **Plan usage** — 5h / 7d / extras / weekly buckets in a single
+  cyclable donut.
+- ↑ ↓ ⏎ **Arrow + Enter keys** — drive Claude Code's option lists
+  and submit prompts without touching the keyboard.
+
+## Status
+
+**v0.2.0** — codesign cert persistence, layout overhaul, Plan Usage
+donut, SessionStart auto-patch, statusline delegation, Enter key. See
+[`RELEASE_NOTES.md`](RELEASE_NOTES.md) for the full changelog.
 
 ## Requirements
 
