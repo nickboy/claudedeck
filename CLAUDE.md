@@ -43,7 +43,35 @@ Rules from `~/CLAUDE.md` that **still apply**:
 | Lint | `bun run lint` |
 | Auto-fix lint/format | `bunx @biomejs/biome check --write .` |
 | Run daemon stub | `bun run daemon/src/index.ts` |
-| Compile daemon binary | `bun build --compile --target=bun-darwin-arm64 daemon/src/index.ts --outfile dist/claudedeck-daemon` |
+| Compile daemon binary (dev only) | `bun build --compile --target=bun-darwin-arm64 daemon/src/index.ts --outfile dist/claudedeck-daemon` |
+| Full install (incl. .app bundle + launchd) | `./install.sh` |
+
+## Daemon ships as a `.app` bundle
+
+The installed daemon is **not** a flat binary. It's a macOS `.app`
+bundle at `~/.local/bin/ClaudeDeckDaemon.app/`, with the Mach-O at
+`Contents/MacOS/claudedeck-daemon` and an `Info.plist` declaring a
+**stable** `CFBundleIdentifier = com.nickboy.claudedeck.daemon`.
+
+The bundle layout exists for one reason: macOS TCC (Privacy &
+Security → Accessibility) keys grants by code identity. With ad-hoc
+flat binaries, codesign derives the identifier from the binary's
+SHA-1, which changes every rebuild and invalidates the user's prior
+Accessibility grant. The bundle's hard-coded identifier survives
+rebuilds — Nick grants Accessibility once and it persists.
+
+When you (Claude) modify daemon code, **rebuild via `./install.sh`**.
+Don't write a flat binary into `~/.local/bin/claudedeck-daemon` —
+that path is reserved for migration cleanup (the install script
+deletes any flat file at that path during a fresh install).
+
+The launchd plist points at `…/ClaudeDeckDaemon.app/Contents/MacOS/claudedeck-daemon`
+directly, so `launchctl bootstrap` + `KeepAlive` work transparently.
+
+For quick dev iteration without a full reinstall, `bun run daemon/src/index.ts`
+is fine — but anything touching the daemon's Accessibility behaviour
+needs to go through `install.sh` so the bundle gets re-signed with
+the stable identifier.
 
 ## Git identity (local to this repo)
 
@@ -133,6 +161,26 @@ it live in `docs/ci.md`.
   the Stream Deck profile off and back to ClaudeDeck once to force
   `willAppear` re-fire. Permanent fix is an SDK quirk — tracked for
   later.
+
+- **Jump-to-tab needs Accessibility on the daemon's `.app` bundle.**
+  The daemon spawns `osascript` with `tell application "System Events"
+  to … click menu item …` to switch Ghostty tabs. macOS gates this
+  through System Settings → Privacy & Security → Accessibility,
+  keyed by `~/.local/bin/ClaudeDeckDaemon.app` (the bundle, not the
+  inner Mach-O). Symptom of missing grant: slot press foregrounds
+  Ghostty but doesn't switch to the right tab. Diagnostic in
+  `~/.claudedeck/daemon.log`:
+
+  ```
+  accessibility self-test: DENIED — … osascript is not allowed assistive access. (-1719)
+  osascript: click error -1719: osascript is not allowed assistive access.
+  ```
+
+  Fix: add the bundle path to Accessibility, toggle on. The bundle
+  identifier is stable across rebuilds (see "Daemon ships as a `.app`
+  bundle" above), so the grant only needs to be set once. If a user
+  is on a pre-bundle install and just upgraded, they must remove any
+  prior `claudedeck-daemon` entry and add the new bundle.
 
 - **PreToolUse is gated on plugin subscription with a 590 s cap.** When
   a Stream Deck plugin is connected (`subs > 0`), the daemon holds the

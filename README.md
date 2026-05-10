@@ -25,14 +25,45 @@ cd claudedeck
 ./install.sh --skip-launchctl    # for local dev; you start the daemon yourself
 ```
 
-The install compiles two binaries into `~/.local/bin/`
-(`claudedeck-daemon`, `claudedeck`), creates `~/.claudedeck/` with a
-default TOML config, installs Claude Code hook entries into
-`~/.claude/settings.local.json` (preserving your existing ones), writes
-the LaunchAgent plist, and runs `claudedeck doctor` at the end to
-confirm all systems green.
+The install puts:
 
-Make sure `~/.local/bin` is on your `$PATH`.
+- `~/.local/bin/ClaudeDeckDaemon.app/` — daemon as a macOS `.app` bundle
+  (binary at `Contents/MacOS/claudedeck-daemon`, Info.plist with stable
+  CFBundleIdentifier `com.nickboy.claudedeck.daemon`).
+- `~/.local/bin/claudedeck` — the CLI wrapper.
+- `~/.claudedeck/` — default TOML config + log directory.
+- Claude Code hook entries merged into `~/.claude/settings.local.json`
+  (preserves any you already had).
+- The LaunchAgent plist pointing at the bundle's Mach-O so launchd auto-
+  starts the daemon on login.
+
+Make sure `~/.local/bin` is on your `$PATH`. `claudedeck doctor` runs
+at the end of install and prints a green check table when all systems
+are go.
+
+### Grant Accessibility (one-time)
+
+The daemon uses macOS System Events to switch Ghostty tabs when you
+press a session slot on the Stream Deck. macOS gates this through
+**Privacy & Security → Accessibility**.
+
+1. Open **System Settings → Privacy & Security → Accessibility**.
+2. Click `+` and add `~/.local/bin/ClaudeDeckDaemon.app` (whole bundle).
+3. Toggle it **on**.
+
+You only need to do this **once**. The bundle's CFBundleIdentifier is
+stable across rebuilds, so future `make install` / `./install.sh`
+runs preserve the grant — no need to re-add every time.
+
+If jump-to-tab silently fails (Ghostty foregrounds but the right tab
+doesn't activate), check `~/.claudedeck/daemon.log`:
+
+```bash
+grep "accessibility self-test\|osascript:" ~/.claudedeck/daemon.log | tail -5
+```
+
+`accessibility self-test: DENIED` or `click error -1719` means
+Accessibility wasn't granted to the daemon's bundle path.
 
 ## Register plugin with Stream Deck.app
 
