@@ -78,14 +78,14 @@ export function renderSessionSlot(
 
   const focused = session.sessionId === focusedSessionId;
   const ctx = session.contextUsage;
-  // When we have a context %, tighten the name budget so the second
-  // line (`XX%`) reads cleanly without crowding. User explicitly
-  // asked for the same at-a-glance feel as the Plan Usage key.
+  // When a context % is shown, the donut ring carries the number —
+  // keep the title to just the name (single line) so it sits on top
+  // of the button with the donut filling the bottom-center area.
+  // Without context, fall back to the original 10-char name title.
   const charBudget = ctx ? TITLE_MAX_CHARS_WITH_CONTEXT : TITLE_MAX_CHARS;
   const base = basename(session.cwd);
   const truncated = truncate(base, charBudget);
-  const nameLine = focused ? `▸ ${truncated}` : truncated;
-  const title = ctx ? `${nameLine}\n${ctx.percentUsed}%` : nameLine;
+  const title = focused ? `▸ ${truncated}` : truncated;
 
   return {
     title,
@@ -129,22 +129,36 @@ export function renderSessionSlotImage(render: {
     ? `<rect x="12" y="20" width="48" height="32" rx="4" fill="none" stroke="#89b4fa" stroke-width="2"/><text x="36" y="42" font-family="monospace" font-size="14" font-weight="bold" fill="#89b4fa" text-anchor="middle">&gt;_</text>`
     : "";
 
-  // Bottom 6-px fill bar reflecting context-window % when known.
-  // Track lives at y=64..70 (last 6 px of the 72-px button); width
-  // 64 px (4 px of horizontal margin each side). Track background is
-  // a slightly washed-out version of the state color so the bar
-  // contrast pops; the filled portion uses the threshold color.
-  let bar = "";
+  // Donut ring reflecting context-window % when known. Visual
+  // language matches the Plan Usage key (which uses the same arc).
+  // Centered at (36, 46) — slightly biased to the bottom-center so
+  // the SDK-rendered title stays legible above. Big % text in the
+  // donut centre carries the number so the user sees it at a
+  // glance instead of having to read a thin bar.
+  //
+  // The arc is a stroked circle with stroke-dasharray set to the
+  // circumference and stroke-dashoffset sized so the visible portion
+  // matches the percent. transform="rotate(-90)" puts the start at
+  // 12 o'clock instead of 3.
+  let donut = "";
   if (!render.dim && typeof render.contextFillPercent === "number" && render.contextFillColor) {
-    const filled = Math.max(0, Math.min(64, Math.round((render.contextFillPercent / 100) * 64)));
-    bar = `<rect x="4" y="64" width="64" height="6" rx="2" fill="#000" opacity="0.35"/>${
-      filled > 0
-        ? `<rect x="4" y="64" width="${filled}" height="6" rx="2" fill="${render.contextFillColor}"/>`
-        : ""
-    }`;
+    const cx = 36;
+    const cy = 46;
+    const r = 18;
+    const circumference = 2 * Math.PI * r; // ~113.10
+    const visibleFraction = Math.max(0, Math.min(100, render.contextFillPercent)) / 100;
+    const dashoffset = (circumference * (1 - visibleFraction)).toFixed(2);
+    const dasharray = circumference.toFixed(2);
+    const arc =
+      render.contextFillPercent > 0
+        ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${render.contextFillColor}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${dasharray}" stroke-dashoffset="${dashoffset}" transform="rotate(-90 ${cx} ${cy})"/>`
+        : "";
+    donut =
+      `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="6"/>${arc}` +
+      `<text x="${cx}" y="${cy + 5}" font-family="-apple-system, sans-serif" font-size="16" font-weight="bold" fill="#fff" text-anchor="middle">${render.contextFillPercent}%</text>`;
   }
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72"><rect width="72" height="72" fill="${render.backgroundHex}"/>${iconOverlay}${bar}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72"><rect width="72" height="72" fill="${render.backgroundHex}"/>${iconOverlay}${donut}</svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 

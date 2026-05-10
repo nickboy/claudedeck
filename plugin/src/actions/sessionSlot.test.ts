@@ -163,21 +163,21 @@ describe("renderSessionSlot — context-window indicator", () => {
     expect(r.contextFillColor).toBeUndefined();
   });
 
-  test("title becomes two-line `name\\nXX%` when context % present", () => {
+  test("title is name-only when context % present (donut carries the number)", () => {
     const r = renderSessionSlot(
       makeSnap({ cwd: "/home/nick/myproj", contextUsage: ctx(45) }),
       undefined,
     );
-    expect(r.title).toBe("myproj\n45%");
+    expect(r.title).toBe("myproj");
     expect(r.contextFillPercent).toBe(45);
   });
 
-  test("focused session keeps the ▸ marker on the name line", () => {
+  test("focused session keeps the ▸ marker on the name", () => {
     const r = renderSessionSlot(
       makeSnap({ cwd: "/home/nick/myproj", contextUsage: ctx(45) }),
       "s1",
     );
-    expect(r.title).toBe("▸ myproj\n45%");
+    expect(r.title).toBe("▸ myproj");
   });
 
   test("name budget tightens to 8 chars when context % present", () => {
@@ -186,7 +186,7 @@ describe("renderSessionSlot — context-window indicator", () => {
       makeSnap({ cwd: "/home/nick/longname1", contextUsage: ctx(45) }),
       undefined,
     );
-    expect(r.title).toBe("longname\n45%");
+    expect(r.title).toBe("longname");
   });
 
   test("threshold colors: green <50%, yellow 50-79%, red >=80%", () => {
@@ -211,38 +211,46 @@ describe("renderSessionSlot — context-window indicator", () => {
   });
 });
 
-describe("renderSessionSlotImage — context fill bar", () => {
-  test("no bar when contextFillPercent undefined", () => {
+describe("renderSessionSlotImage — context donut", () => {
+  test("no donut when contextFillPercent undefined", () => {
     const url = renderSessionSlotImage({ backgroundHex: "#2b6cb0", dim: false });
-    expect(url).not.toContain("y%3D%2264%22"); // y="64" url-encoded — bar position
+    // No circle markup is added beyond the dim glyph (which only
+    // appears when dim=true), so look for the donut's positioning
+    // hint — the cx/cy at (36, 46).
+    expect(url).not.toContain(encodeURIComponent('cy="46"'));
   });
 
-  test("bar SVG includes the threshold color when percent present", () => {
+  test("donut SVG includes the threshold color when percent present", () => {
     const url = renderSessionSlotImage({
       backgroundHex: "#2b6cb0",
       dim: false,
       contextFillPercent: 60,
       contextFillColor: "#f9e2af",
     });
-    // url-encoded SVG should contain the bar fill rect using yellow.
     expect(url).toContain(encodeURIComponent("#f9e2af"));
-    // ...and a track at y=64.
-    expect(url).toContain(encodeURIComponent('y="64"'));
+    // Track + arc both centered at (36, 46) with r=18.
+    expect(url).toContain(encodeURIComponent('cy="46"'));
+    expect(url).toContain(encodeURIComponent('r="18"'));
+    // % label sits at the donut's centre.
+    expect(url).toContain(encodeURIComponent("60%"));
   });
 
-  test("0% shows track only (no fill rect)", () => {
+  test("0% shows track only (no progress arc)", () => {
     const url = renderSessionSlotImage({
       backgroundHex: "#2b6cb0",
       dim: false,
       contextFillPercent: 0,
       contextFillColor: "#94e2d5",
     });
-    // Track is drawn (opacity rect), but the green fill rect should be omitted.
-    expect(url).toContain(encodeURIComponent('opacity="0.35"'));
+    // Track exists (opacity 0.35), but no green stroke-dashoffset arc.
+    expect(url).toContain(encodeURIComponent('stroke-opacity="0.35"'));
     expect(url).not.toContain(encodeURIComponent("#94e2d5"));
+    // Even at 0%, the centre label still says "0%" so the user sees
+    // the donut hasn't been reached yet rather than a blank circle.
+    expect(url).toContain(encodeURIComponent("0%"));
   });
 
-  test("dim (empty slot) suppresses the bar even with a percent supplied", () => {
+  test("dim (empty slot) suppresses the donut even with a percent supplied", () => {
     const url = renderSessionSlotImage({
       backgroundHex: EMPTY_SLOT_BG,
       dim: true,
@@ -250,5 +258,17 @@ describe("renderSessionSlotImage — context fill bar", () => {
       contextFillColor: "#f9e2af",
     });
     expect(url).not.toContain(encodeURIComponent("#f9e2af"));
+    expect(url).not.toContain(encodeURIComponent('cy="46"'));
+  });
+
+  test("100% draws a full ring (dashoffset = 0)", () => {
+    const url = renderSessionSlotImage({
+      backgroundHex: "#742a2a",
+      dim: false,
+      contextFillPercent: 100,
+      contextFillColor: "#f38ba8",
+    });
+    expect(url).toContain(encodeURIComponent('stroke-dashoffset="0.00"'));
+    expect(url).toContain(encodeURIComponent("100%"));
   });
 });
