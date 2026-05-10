@@ -95,8 +95,24 @@ export function makeClaudeAiFetcher(opts: ClaudeAiFetcherOptions = {}): PlanFetc
       return { error: "usage endpoint returned non-JSON" };
     }
 
+    logResponseShape(body);
     return parsePlanUsageResponse(body, clock());
   };
+}
+
+// One-time log of the response's top-level keys so we discover any new
+// buckets Anthropic adds (e.g. the recent "Claude Design" weekly limit
+// the user spotted) without changing code first. Logs only when the
+// shape differs from what we've seen — keeps the daemon log clean once
+// the shape is stable.
+let lastLoggedKeys: string | null = null;
+function logResponseShape(body: unknown): void {
+  if (!body || typeof body !== "object") return;
+  const keys = Object.keys(body as Record<string, unknown>).sort();
+  const fingerprint = keys.join(",");
+  if (fingerprint === lastLoggedKeys) return;
+  lastLoggedKeys = fingerprint;
+  console.log(`plan response shape: keys=[${fingerprint}]`);
 }
 
 export async function loadAccessToken(

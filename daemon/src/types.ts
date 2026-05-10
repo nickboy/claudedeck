@@ -18,6 +18,33 @@ export type PermissionDecision = "allow" | "deny" | "ask";
  */
 export type PermissionKind = "yes" | "no" | "always";
 
+/**
+ * Context-window utilization for a single Claude Code session.
+ * Sourced from Claude Code's statusline JSON (`context_window` field
+ * — see https://code.claude.com/docs/en/statusline). Posted to the
+ * daemon by a tiny statusline shell wrapper that pipes stdin to
+ * `POST /context/:sessionId` on each turn.
+ *
+ * Why we use the statusline path instead of tail-reading session
+ * jsonl: Claude Code's statusline already does the token math
+ * (handles 1M context variant, prompt-cache aggregation, sub-agent
+ * attribution) identically to the `/context` command. Forwarding
+ * pre-computed values is one HTTP route vs ~3 days of jsonl-parsing
+ * edge cases.
+ */
+export interface ContextUsage {
+  /** Tokens consumed in the current request's prompt (input + cache). */
+  used: number;
+  /** Model's context window size (e.g. 200000 or 1000000). */
+  limit: number;
+  /** Pre-computed by Claude Code: 0–100, integer. */
+  percentUsed: number;
+  /** e.g. `claude-opus-4-7`. */
+  modelId: string;
+  /** Unix ms when this snapshot was received from statusline. */
+  fetchedAt: number;
+}
+
 export interface Session {
   sessionId: string;
   cwd: string;
@@ -25,6 +52,7 @@ export interface Session {
   startedAt: number;
   lastActivityAt: number;
   pendingPermission?: PendingPermission;
+  contextUsage?: ContextUsage;
 }
 
 export interface SessionSnapshot {
@@ -44,6 +72,8 @@ export interface SessionSnapshot {
    * said should NOT appear on Stream Deck.
    */
   linked: boolean;
+  /** Latest statusline-reported context window fill, if any. */
+  contextUsage?: ContextUsage;
 }
 
 export interface PendingPermissionSnapshot {

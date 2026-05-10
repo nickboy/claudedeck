@@ -2,10 +2,60 @@ import type { ServerWebSocket } from "bun";
 import { type JumpTarget, runJump } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
-import type { PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
+import type { ContextUsage, PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
 import { type TriggerAction, runTrigger as runWisprTrigger } from "./wisprFlowTrigger";
 
 export type { JumpTarget } from "./ghosttyFocus";
+
+/**
+ * Extract the bits we care about from Claude Code's statusline JSON
+ * (https://code.claude.com/docs/en/statusline). Tolerant of missing
+ * fields — Anthropic adds new fields over time, and we only care about
+ * the `context_window` block. Returns `null` if the payload doesn't
+ * carry usable context info (e.g. an early-init statusline call before
+ * the conversation has any usage to report).
+ */
+export function parseContextUsageFromStatusline(payload: unknown): ContextUsage | null {
+  if (!payload || typeof payload !== "object") return null;
+  const root = payload as Record<string, unknown>;
+  const cw = root.context_window;
+  if (!cw || typeof cw !== "object") return null;
+  const c = cw as Record<string, unknown>;
+
+  const limit = numberOrNull(c.context_window_size);
+  const percent = numberOrNull(c.used_percentage);
+  // Total tokens currently in this request's prompt. Statusline post-
+  // v2.1.132 collapses input + cache into `total_input_tokens` (per
+  // Anthropic's prompt-caching docs, that already represents
+  // `cache_read + cache_creation + input`). Older clients may carry
+  // a per-bucket `current_usage` object — sum it as a fallback.
+  let used = numberOrNull(c.total_input_tokens);
+  if (used === null) {
+    const cur = c.current_usage;
+    if (cur && typeof cur === "object") {
+      const u = cur as Record<string, number>;
+      used =
+        (u.input_tokens ?? 0) +
+        (u.cache_creation_input_tokens ?? 0) +
+        (u.cache_read_input_tokens ?? 0);
+    }
+  }
+
+  if (limit === null || percent === null || used === null) return null;
+
+  const modelId = typeof root.model_id === "string" ? root.model_id : "";
+  return {
+    used,
+    limit,
+    percentUsed: Math.max(0, Math.min(100, Math.round(percent))),
+    modelId,
+    fetchedAt: Date.now(),
+  };
+}
+
+function numberOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
 
 export interface ServerOptions {
   host: string;
@@ -173,6 +223,29 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
 
       if (path === "/health" && req.method === "GET") {
         return Response.json({ ok: true, sessions: store.list().length });
+      }
+
+      if (path.startsWith("/context/")) {
+        if (req.method !== "POST") {
+          return new Response("method not allowed", { status: 405 });
+        }
+        const sid = decodeURIComponent(path.slice("/context/".length));
+        let payload: Record<string, unknown>;
+        try {
+          payload = (await req.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: "invalid JSON" }, { status: 400 });
+        }
+        const usage = parseContextUsageFromStatusline(payload);
+        if (usage) {
+          store.setContextUsage(sid, usage);
+          console.log(
+            `POST /context sid=${sid.slice(0, 8)} pct=${usage.percentUsed}% (${usage.used}/${usage.limit} ${usage.modelId})`,
+          );
+        } else {
+          console.log(`POST /context sid=${sid.slice(0, 8)} parse-miss (no context_window field)`);
+        }
+        return new Response(null, { status: 204 });
       }
 
       if (path.startsWith("/hooks/")) {

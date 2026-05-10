@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { installHooks } from "../../hooks/install";
 import { DEFAULT_LABEL, writeLaunchAgentPlist } from "../../hooks/launchd";
@@ -197,6 +205,17 @@ export async function runInstall(opts: InstallOptions, io: CliIO): Promise<numbe
   const wrapper = `#!/bin/bash\nexec bun run "${sourcePath}" "$@"\n`;
   writeFileSync(cliBin, wrapper, { mode: 0o755 });
 
+  // Statusline forwarder — pipes Claude Code's per-turn statusline JSON
+  // to the daemon's POST /context/:sid endpoint so we can show
+  // per-session context-window % on Stream Deck slot keys. Sits in
+  // ~/.local/bin alongside the daemon. Registered via installHooks
+  // below (skipped automatically if the user has a custom statusline).
+  const statuslineSrc = join(opts.repoRoot, "cli", "src", "statusline.sh");
+  const statuslineDest = join(opts.binDir, "claudedeck-statusline");
+  io.stdout(`installing statusline → ${statuslineDest}\n`);
+  copyFileSync(statuslineSrc, statuslineDest);
+  chmodSync(statuslineDest, 0o755);
+
   // Emulate runSetup without going back through runCli, so we can inject
   // the same binary path and launchctl function.
   const port = opts.port ?? 9127;
@@ -219,7 +238,11 @@ file = "${opts.claudedeckDir}/daemon.log"
 `,
     );
   }
-  installHooks({ settingsPath: opts.claudeSettingsPath, port });
+  installHooks({
+    settingsPath: opts.claudeSettingsPath,
+    port,
+    statusLineScriptPath: statuslineDest,
+  });
 
   const plistPath = join(opts.launchAgentsDir, `${DEFAULT_LABEL}.plist`);
   writeLaunchAgentPlist(plistPath, {
