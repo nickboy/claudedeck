@@ -3,7 +3,7 @@ import { type JumpTarget, runJump } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
 import type { PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
-import { runTrigger as runWisprTrigger } from "./wisprFlowTrigger";
+import { type TriggerAction, runTrigger as runWisprTrigger } from "./wisprFlowTrigger";
 
 export type { JumpTarget } from "./ghosttyFocus";
 
@@ -25,13 +25,13 @@ export interface ServerOptions {
    */
   focusApp?: (target: JumpTarget) => void;
   /**
-   * Side-effect invoked when a plugin sends `wispr-flow:trigger`.
-   * Opens Wispr Flow's `wispr-flow://start-hands-free` deeplink.
-   * Defaults to `runWisprTrigger` which spawns `open` with the URL.
-   * Tests inject a stub to assert the call without launching the
-   * real `open` binary.
+   * Side-effect invoked when a plugin sends `wispr-flow:start` or
+   * `wispr-flow:stop`. Receives the action ("start" or "stop") and
+   * opens the matching `wispr-flow://(start|stop)-hands-free`
+   * deeplink. Tests inject a stub to assert the call without
+   * launching `open`.
    */
-  triggerWispr?: () => void;
+  triggerWispr?: (action: TriggerAction) => void;
 }
 
 export interface PtyHolderInfo {
@@ -73,7 +73,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const { store } = opts;
   const version = opts.version ?? "0.0.0";
   const focusApp = opts.focusApp ?? runJump;
-  const triggerWispr = opts.triggerWispr ?? (() => runWisprTrigger());
+  const triggerWispr = opts.triggerWispr ?? ((action: TriggerAction) => runWisprTrigger(action));
   const sockets = new Set<ServerWebSocket<WsData>>();
   // Per-session PTY-holder registry. Populated when a `claudedeck
   // claude` process sends `pty-holder:register` over its WS. Keyed by
@@ -346,9 +346,14 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         // starts dictation in the focused app. Pure side effect;
         // see wisprFlowTrigger.ts for the AppleScript shape and
         // README §Voice input for the user-facing setup.
-        if (cmd.type === "wispr-flow:trigger") {
-          console.log("ws-cmd wispr-flow:trigger");
-          triggerWispr();
+        if (cmd.type === "wispr-flow:start") {
+          console.log("ws-cmd wispr-flow:start");
+          triggerWispr("start");
+          return;
+        }
+        if (cmd.type === "wispr-flow:stop") {
+          console.log("ws-cmd wispr-flow:stop");
+          triggerWispr("stop");
           return;
         }
 

@@ -165,15 +165,20 @@ export type WsCommand =
       sessionId: string;
     }
   /**
-   * Plugin → daemon: synthesize the macOS keystroke configured in
-   * `[wispr] hotkey` so Wispr Flow's global hands-free hotkey
-   * listener fires and starts (or toggles) dictation into whatever
-   * app currently has focus. Pure side-effect on the daemon — no
-   * state change — same shape as `session:jump`. Daemon picks the
-   * key code from its own config rather than trusting the plugin
-   * to send one (single source of truth, no schema drift if a
-   * future feature changes the per-mode hotkey).
+   * Plugin → daemon: open Wispr Flow's hands-free deeplink for
+   * push-to-talk semantics. `start` on Stream Deck `onKeyDown`,
+   * `stop` on `onKeyUp` — daemon spawns
+   * `open -g wispr-flow://(start|stop)-hands-free`. The user
+   * experience is "press-and-hold to dictate, release to stop",
+   * matching Wispr Flow's own `Fn` push-to-talk muscle memory.
+   *
+   * Why two messages instead of one toggle: daemon can't observe
+   * Wispr Flow's running state, so it can't reliably alternate
+   * between start and stop on its own. Letting the plugin's keyDown
+   * / keyUp drive the URL keeps the state machine on the human's
+   * side, where it belongs.
    */
-  | { type: "wispr-flow:trigger" };
+  | { type: "wispr-flow:start" }
+  | { type: "wispr-flow:stop" };
 
 export const MAX_SESSIONS = 10;

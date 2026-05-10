@@ -414,48 +414,62 @@ describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
   });
 });
 
-describe("daemon HTTP server — wispr-flow:trigger", () => {
-  let triggerCalls = 0;
+describe("daemon HTTP server — wispr-flow start/stop", () => {
+  let actions: string[] = [];
 
   beforeEach(async () => {
-    triggerCalls = 0;
+    actions = [];
     await server.close();
     server = await startServer({
       host: "127.0.0.1",
       port: 0,
       store,
-      triggerWispr: () => {
-        triggerCalls += 1;
+      triggerWispr: (action: "start" | "stop") => {
+        actions.push(action);
       },
     });
     base = `http://127.0.0.1:${server.port}`;
   });
 
-  test("plugin → wispr-flow:trigger fires the injected trigger callback", async () => {
+  test("wispr-flow:start dispatches the start callback", async () => {
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
       ws.addEventListener("error", reject, { once: true });
     });
-    ws.send(JSON.stringify({ type: "wispr-flow:trigger" }));
+    ws.send(JSON.stringify({ type: "wispr-flow:start" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(triggerCalls).toBe(1);
+    expect(actions).toEqual(["start"]);
     ws.close();
   });
 
-  test("multiple presses each invoke the trigger (no debounce)", async () => {
+  test("wispr-flow:stop dispatches the stop callback", async () => {
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
       ws.addEventListener("error", reject, { once: true });
     });
-    ws.send(JSON.stringify({ type: "wispr-flow:trigger" }));
-    ws.send(JSON.stringify({ type: "wispr-flow:trigger" }));
-    ws.send(JSON.stringify({ type: "wispr-flow:trigger" }));
+    ws.send(JSON.stringify({ type: "wispr-flow:stop" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(triggerCalls).toBe(3);
+    expect(actions).toEqual(["stop"]);
+    ws.close();
+  });
+
+  test("a press-and-release sends start then stop in order", async () => {
+    // Mirrors Stream Deck's keyDown → keyUp lifecycle for the
+    // push-to-talk UX (hold to dictate, release to stop).
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "wispr-flow:start" }));
+    ws.send(JSON.stringify({ type: "wispr-flow:stop" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(actions).toEqual(["start", "stop"]);
     ws.close();
   });
 });

@@ -1,16 +1,14 @@
 import { type spawn as nodeSpawn, spawn } from "node:child_process";
 
 /**
- * Wispr Flow's undocumented URL scheme handler. Declared in the app's
- * `Info.plist` (`CFBundleURLTypes` → `wispr-flow`) and routed through
- * the same internal function as the global hands-free hotkey (verified
- * by reading the deeplink dispatcher in `app.asar`):
+ * Wispr Flow's undocumented URL scheme handlers. Declared in the
+ * app's `Info.plist` (`CFBundleURLTypes` → `wispr-flow`) and routed
+ * through the same internal state machine as the global hotkey
+ * (verified by reading the deeplink dispatcher in `app.asar`):
  *
  *   wispr-flow://start-hands-free   → starts hands-free dictation
  *                                     (no-op when already listening)
  *   wispr-flow://stop-hands-free    → stops it (no-op when idle)
- *   wispr-flow://open               → just brings Wispr Flow forward
- *   wispr-flow://switch-mic?…       → microphone selection
  *
  * Why this path instead of synthesizing the configured hotkey:
  * macOS's WindowServer matches Carbon `RegisterEventHotKey`
@@ -18,15 +16,17 @@ import { type spawn as nodeSpawn, spawn } from "node:child_process";
  * process, before per-app dispatch. `CGEventPost` and AppleScript
  * `keystroke` produce events that WindowServer's
  * `CGXSenderCanSynthesizeEvents()` gate rejects as not-from-the-real-
- * keyboard, regardless of `kCGEventSourceStateID`. Hammerspoon, skhd,
- * and AeroSpace all hit the same wall — see
- * `docs/2026-05-09-wispr-flow-hotkey-research.md`.
+ * keyboard, regardless of `kCGEventSourceStateID`. See
+ * `docs/2026-05-09-wispr-flow-hotkey-research.md` for the deep dive.
  *
- * The deeplink path bypasses keystroke synthesis entirely: `open`
- * delivers the URL to Wispr Flow's `application(_:open:)` handler,
- * which invokes the same state-machine call the hotkey would.
+ * The deeplink path bypasses keystroke synthesis entirely.
  */
-const WISPR_START_URL = "wispr-flow://start-hands-free";
+const URL_BY_ACTION = {
+  start: "wispr-flow://start-hands-free",
+  stop: "wispr-flow://stop-hands-free",
+} as const;
+
+export type TriggerAction = keyof typeof URL_BY_ACTION;
 
 export interface RunTriggerOptions {
   /**
@@ -38,20 +38,28 @@ export interface RunTriggerOptions {
 }
 
 /**
- * Trigger Wispr Flow's hands-free dictation by opening the deeplink
- * URL. Detached + unref'd so the daemon's WS message loop doesn't
- * block on `open`'s spawn time. Errors are caught and logged — a
- * spawn failure (e.g. Wispr Flow not installed and `open` errors)
- * shouldn't take down the daemon.
+ * Open Wispr Flow's hands-free start or stop deeplink. Detached +
+ * unref'd so the daemon's WS message loop doesn't block on `open`'s
+ * spawn time. Errors are caught and logged — a spawn failure (e.g.
+ * Wispr Flow not installed and `open` errors) shouldn't take down
+ * the daemon.
+ *
+ * Critical flag: `-g` ("background") tells `open` not to bring
+ * Wispr Flow to the foreground. Without it, the act of opening the
+ * URL steals focus from whatever app the user was typing in
+ * (typically Ghostty + Claude Code), and Wispr Flow's transcribed
+ * text would land in Wispr Flow's own window instead of where the
+ * user actually wants it.
  *
  * Mirrors `ghosttyFocus.runJump`'s shape so the diagnostic pattern
  * (stdout/stderr captured to `~/.claudedeck/daemon.log`) is
  * consistent across daemon-side side-effects.
  */
-export function runTrigger(opts: RunTriggerOptions = {}): void {
+export function runTrigger(action: TriggerAction, opts: RunTriggerOptions = {}): void {
   const spawnImpl = opts.spawnImpl ?? spawn;
+  const url = URL_BY_ACTION[action];
   try {
-    const proc = spawnImpl("open", [WISPR_START_URL], {
+    const proc = spawnImpl("open", ["-g", url], {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });

@@ -153,10 +153,16 @@ just sends the start-trigger.
 ### How it works (no hotkey needed)
 
 Press the Wispr Flow key → daemon spawns
-`open wispr-flow://start-hands-free` → Wispr Flow's deeplink handler
-invokes the same internal function as the global hotkey. Dictation
-starts in whatever app currently has focus. No keystroke synthesis,
-no Accessibility grant, no Wispr Flow shortcut configuration.
+`open -g wispr-flow://start-hands-free` → Wispr Flow's deeplink
+handler invokes the same internal function as the global hotkey.
+Dictation starts in whatever app currently has focus. No keystroke
+synthesis, no Accessibility grant, no Wispr Flow shortcut
+configuration.
+
+The `-g` flag is critical: it tells `open` to stay in the
+background. Without it, Wispr Flow would jump to the foreground
+and steal focus from your editor / terminal, and the transcribed
+text would land in Wispr Flow's own window instead.
 
 The `wispr-flow://` URL scheme is declared in Wispr Flow's
 `Info.plist` and dispatches via the same state-machine path as the

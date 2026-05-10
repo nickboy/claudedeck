@@ -37,6 +37,7 @@ process.on("unhandledRejection", (reason: unknown) => {
 
 import streamDeck, {
   type KeyDownEvent,
+  type KeyUpEvent,
   SingletonAction,
   type WillAppearEvent,
   action,
@@ -197,11 +198,24 @@ class WisprFlowAction extends SingletonAction {
 
   override async onKeyDown(ev: KeyDownEvent): Promise<void> {
     plog(`keyDown wispr-flow bridge=${bridge.state}`);
-    const sent = bridge.send({ type: "wispr-flow:trigger" });
+    // Press-and-hold UX: keyDown starts hands-free dictation,
+    // keyUp stops it. Matches Wispr Flow's `Fn` push-to-talk
+    // muscle memory — hold to dictate, release to stop.
+    const sent = bridge.send({ type: "wispr-flow:start" });
     if (!sent) {
-      // Daemon offline — synthesizing a keystroke from a queued
-      // command later would dictate into whatever has focus
-      // *then*, not now, so drop the press and surface the alert.
+      // Daemon offline — drop the press and surface the alert.
+      await ev.action.showAlert();
+      return;
+    }
+    // Skip showOk on keyDown; the green check would clobber the
+    // press-and-hold visual feedback. The keyUp handler signals
+    // completion instead.
+  }
+
+  override async onKeyUp(ev: KeyUpEvent): Promise<void> {
+    plog(`keyUp wispr-flow bridge=${bridge.state}`);
+    const sent = bridge.send({ type: "wispr-flow:stop" });
+    if (!sent) {
       await ev.action.showAlert();
       return;
     }
