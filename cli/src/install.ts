@@ -1,9 +1,20 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installHooks } from "../../hooks/install";
 import { DEFAULT_LABEL, writeLaunchAgentPlist } from "../../hooks/launchd";
 import type { CliIO } from "./claudedeck";
 import { type DoctorResult, formatDoctor } from "./doctor";
+
+/**
+ * Stable bundle identifier for the daemon's `.app` wrapper. macOS TCC
+ * (Privacy & Security → Accessibility) keys grants by this identifier
+ * (preferred) and the path. Hard-coded so rebuilds keep the same
+ * identity and the user's Accessibility grant persists across them.
+ */
+export const DAEMON_BUNDLE_ID = "com.nickboy.claudedeck.daemon";
+
+/** The .app bundle directory name under binDir. */
+export const DAEMON_APP_NAME = "ClaudeDeckDaemon.app";
 
 export type Compiler = (entry: string, outfile: string) => Promise<number>;
 export type Codesigner = (path: string) => Promise<number>;
@@ -49,12 +60,54 @@ const defaultCompiler: Compiler = async (entry, outfile) => {
 };
 
 const defaultCodesigner: Codesigner = async (path) => {
-  const proc = Bun.spawn(["codesign", "--sign", "-", "--force", path], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  // `--deep` so .app bundles get their nested Mach-O signed too.
+  // `--identifier` pins the codesign identifier across rebuilds, so
+  // macOS TCC (Privacy & Security → Accessibility) keeps the user's
+  // grant alive between rebuilds. Without it, ad-hoc signing derives
+  // the identifier from the binary's SHA-1, which changes every
+  // build and invalidates prior grants — symptom: jump-to-tab clicks
+  // silently fail with -1719 "osascript is not allowed assistive
+  // access" after every rebuild.
+  const proc = Bun.spawn(
+    ["codesign", "--sign", "-", "--force", "--deep", "--identifier", DAEMON_BUNDLE_ID, path],
+    { stdout: "pipe", stderr: "pipe" },
+  );
   return await proc.exited;
 };
+
+/**
+ * Generate the daemon `.app/Contents/Info.plist`. LSUIElement keeps the
+ * binary out of the Dock; LSBackgroundOnly keeps it from showing in the
+ * Force-Quit list. CFBundleIdentifier matches DAEMON_BUNDLE_ID so TCC
+ * can persist Accessibility grants across rebuilds.
+ */
+export function buildDaemonInfoPlist(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>claudedeck-daemon</string>
+  <key>CFBundleIdentifier</key>
+  <string>${DAEMON_BUNDLE_ID}</string>
+  <key>CFBundleName</key>
+  <string>ClaudeDeck Daemon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>LSBackgroundOnly</key>
+  <true/>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+</dict>
+</plist>
+`;
+}
 
 const defaultLaunchctl: Launchctl = async (args) => {
   const proc = Bun.spawn(["launchctl", ...args], { stdout: "pipe", stderr: "pipe" });
@@ -71,8 +124,37 @@ export async function runInstall(opts: InstallOptions, io: CliIO): Promise<numbe
 
   mkdirSync(opts.binDir, { recursive: true });
 
-  const daemonBin = join(opts.binDir, "claudedeck-daemon");
+  // Daemon ships as a real .app bundle (not a flat binary) so macOS
+  // TCC can persist the user's Accessibility grant across rebuilds.
+  // TCC keys grants by bundle identifier — flat ad-hoc binaries get a
+  // SHA-1-derived identifier that changes every build and invalidates
+  // the grant. Inside the bundle the actual Mach-O still lives at
+  // Contents/MacOS/<execName> so launchd can target it directly.
+  const daemonAppDir = join(opts.binDir, DAEMON_APP_NAME);
+  const daemonAppMacOSDir = join(daemonAppDir, "Contents", "MacOS");
+  const daemonAppPlist = join(daemonAppDir, "Contents", "Info.plist");
+  const daemonExecName = "claudedeck-daemon";
+  const daemonBin = join(daemonAppMacOSDir, daemonExecName);
   const cliBin = join(opts.binDir, "claudedeck");
+
+  // Migrate from the legacy flat-binary layout. Old installs left
+  // ~/.local/bin/claudedeck-daemon as a regular file; without removal
+  // it would coexist with the new .app bundle and confuse anyone who
+  // greps PATH.
+  const legacyDaemonPath = join(opts.binDir, "claudedeck-daemon");
+  if (existsSync(legacyDaemonPath)) {
+    try {
+      const stat = statSync(legacyDaemonPath);
+      if (stat.isFile()) {
+        rmSync(legacyDaemonPath);
+        io.stdout(`removed legacy flat binary at ${legacyDaemonPath}\n`);
+      }
+    } catch {
+      // best-effort cleanup; keep going
+    }
+  }
+
+  mkdirSync(daemonAppMacOSDir, { recursive: true });
 
   io.stdout(`compiling daemon → ${daemonBin}\n`);
   const daemonCode = await compile(join(opts.repoRoot, "daemon", "src", "index.ts"), daemonBin);
@@ -81,7 +163,14 @@ export async function runInstall(opts: InstallOptions, io: CliIO): Promise<numbe
     return 1;
   }
   ensureExecutable(daemonBin);
-  const daemonSignCode = await codesign(daemonBin);
+
+  io.stdout(`writing Info.plist → ${daemonAppPlist}\n`);
+  writeFileSync(daemonAppPlist, buildDaemonInfoPlist());
+
+  // Sign the .app bundle (not just the inner Mach-O). `--deep` cascades
+  // the signature to the embedded executable so launchd is happy and
+  // TCC sees a coherent bundle identity.
+  const daemonSignCode = await codesign(daemonAppDir);
   if (daemonSignCode !== 0) {
     io.stderr(`codesign daemon failed with exit code ${daemonSignCode}\n`);
     return 1;
