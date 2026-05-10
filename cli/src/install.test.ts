@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type InstallOptions, runInstall } from "./install";
+import {
+  DAEMON_APP_NAME,
+  DAEMON_BUNDLE_ID,
+  type InstallOptions,
+  buildDaemonInfoPlist,
+  runInstall,
+} from "./install";
 
 let dir: string;
 
@@ -52,12 +58,39 @@ const baseOpts = (override: Partial<InstallOptions> = {}): InstallOptions => ({
 });
 
 describe("runInstall", () => {
-  test("compiles both binaries and writes them executable", async () => {
+  test("daemon installs as a .app bundle (TCC-stable identity)", async () => {
     const io = captureOutput();
     const code = await runInstall(baseOpts(), io);
     expect(code).toBe(0);
-    expect(existsSync(join(dir, "bin", "claudedeck-daemon"))).toBe(true);
+    const appBin = join(dir, "bin", DAEMON_APP_NAME, "Contents", "MacOS", "claudedeck-daemon");
+    const appPlist = join(dir, "bin", DAEMON_APP_NAME, "Contents", "Info.plist");
+    expect(existsSync(appBin)).toBe(true);
+    expect(existsSync(appPlist)).toBe(true);
+    expect(readFileSync(appPlist, "utf8")).toContain(DAEMON_BUNDLE_ID);
     expect(existsSync(join(dir, "bin", "claudedeck"))).toBe(true);
+  });
+
+  test("removes legacy flat daemon binary if present (migration)", async () => {
+    // A previous install left ~/.local/bin/claudedeck-daemon as a
+    // regular file. The new layout uses a .app bundle; the flat file
+    // should be cleaned up so PATH searches don't surface a stale
+    // ad-hoc binary.
+    const binDir = join(dir, "bin");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(binDir, { recursive: true });
+    const legacyPath = join(binDir, "claudedeck-daemon");
+    writeFileSync(legacyPath, "#!/bin/sh\necho legacy\n", { mode: 0o755 });
+    expect(existsSync(legacyPath)).toBe(true);
+
+    const io = captureOutput();
+    const code = await runInstall(baseOpts(), io);
+    expect(code).toBe(0);
+
+    // Old flat binary should be gone, new bundle binary present.
+    expect(existsSync(legacyPath)).toBe(false);
+    expect(
+      existsSync(join(binDir, DAEMON_APP_NAME, "Contents", "MacOS", "claudedeck-daemon")),
+    ).toBe(true);
   });
 
   test("runs setup: installs hooks and writes plist", async () => {
@@ -98,11 +131,13 @@ describe("runInstall", () => {
     expect(io.err).toContain("compile failed");
   });
 
-  test("codesign is invoked only for the daemon (cli is a shell wrapper)", async () => {
+  test("codesign targets the .app bundle (not just the inner Mach-O)", async () => {
     // CLI install writes a `bash` wrapper pointing at the source tree
     // so node-pty (a native module) can resolve through the source
-    // node_modules — it does NOT compile the CLI into a binary. Only
-    // the daemon gets compiled + codesigned.
+    // node_modules — it does NOT compile the CLI into a binary. The
+    // daemon does get compiled, but codesign signs the BUNDLE
+    // directory (--deep cascades down). Signing the bundle is what
+    // gives macOS a single coherent Bundle ID for TCC to track.
     const io = captureOutput();
     const signed: string[] = [];
     const code = await runInstall(
@@ -116,7 +151,8 @@ describe("runInstall", () => {
     );
     expect(code).toBe(0);
     expect(signed).toHaveLength(1);
-    expect(signed[0]).toContain("claudedeck-daemon");
+    expect(signed[0]).toContain(DAEMON_APP_NAME);
+    expect(signed[0]).not.toMatch(/MacOS\/claudedeck-daemon$/);
   });
 
   test("codesign failure aborts install with non-zero exit", async () => {
@@ -169,5 +205,28 @@ describe("runInstall", () => {
     );
     expect(calls.length).toBe(1);
     expect(calls[0]?.[0]).toBe("bootstrap");
+  });
+});
+
+describe("buildDaemonInfoPlist", () => {
+  test("emits the expected bundle identifier", () => {
+    const plist = buildDaemonInfoPlist();
+    expect(plist).toContain(`<string>${DAEMON_BUNDLE_ID}</string>`);
+  });
+
+  test("emits CFBundleExecutable matching the on-disk binary name", () => {
+    const plist = buildDaemonInfoPlist();
+    expect(plist).toContain("<key>CFBundleExecutable</key>");
+    expect(plist).toContain("<string>claudedeck-daemon</string>");
+  });
+
+  test("includes LSUIElement so the daemon stays out of the Dock", () => {
+    expect(buildDaemonInfoPlist()).toContain("<key>LSUIElement</key>");
+  });
+
+  test("starts with a valid plist XML preamble", () => {
+    const plist = buildDaemonInfoPlist();
+    expect(plist.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true);
+    expect(plist).toContain('plist version="1.0"');
   });
 });
