@@ -53,12 +53,46 @@ bundle at `~/.local/bin/ClaudeDeckDaemon.app/`, with the Mach-O at
 `Contents/MacOS/claudedeck-daemon` and an `Info.plist` declaring a
 **stable** `CFBundleIdentifier = com.nickboy.claudedeck.daemon`.
 
-The bundle layout exists for one reason: macOS TCC (Privacy &
-Security → Accessibility) keys grants by code identity. With ad-hoc
-flat binaries, codesign derives the identifier from the binary's
-SHA-1, which changes every rebuild and invalidates the user's prior
-Accessibility grant. The bundle's hard-coded identifier survives
-rebuilds — Nick grants Accessibility once and it persists.
+The bundle layout solves the *path stability* half of macOS TCC:
+launchd points at a stable path, the user adds that path to
+Accessibility once, the path doesn't churn with rebuilds.
+
+But TCC actually stores its grant against the daemon's **designated
+requirement** (DR), not its path. Ad-hoc-signed binaries get a DR
+that pins to the binary's cdhash:
+
+```
+designated => cdhash H"<hash>"
+```
+
+`bun build --compile` is non-deterministic, so every rebuild
+produces a new cdhash → new DR → TCC csreq cache mismatch → grant
+doesn't apply, even though the path and `CFBundleIdentifier` are
+identical. Stable `--identifier` doesn't help here; ad-hoc DRs
+don't anchor on identifier.
+
+**The fix is a self-signed Keychain code-signing cert named
+`ClaudeDeck Code Signing`**. When `install.ts` detects it
+(`security find-identity -p codesigning`, sans `-v` because
+self-signed roots are `CSSMERR_TP_NOT_TRUSTED` and that's fine),
+codesign uses the cert instead of ad-hoc and the DR becomes:
+
+```
+designated => identifier "com.nickboy.claudedeck.daemon" and certificate leaf = H"<cert-sha1>"
+```
+
+Cert hash is stable across rebuilds → csreq stable → grant
+persists. See `docs/2026-05-10-codesign-tcc-persistence.md` for the
+3-minute Keychain Access walkthrough and the cdhash root-cause
+deep dive.
+
+`./install.sh` surfaces which signing path was used:
+
+- `signed-with: ClaudeDeck Code Signing (TCC grant survives rebuilds)`
+  — cert present, the good path.
+- `signed-with: ad-hoc (Accessibility will reset on rebuild)` —
+  no cert, fallback path, user must re-grant Accessibility after
+  every install.
 
 When you (Claude) modify daemon code, **rebuild via `./install.sh`**.
 Don't write a flat binary into `~/.local/bin/claudedeck-daemon` —
@@ -71,7 +105,15 @@ directly, so `launchctl bootstrap` + `KeepAlive` work transparently.
 For quick dev iteration without a full reinstall, `bun run daemon/src/index.ts`
 is fine — but anything touching the daemon's Accessibility behaviour
 needs to go through `install.sh` so the bundle gets re-signed with
-the stable identifier.
+the same identity.
+
+If Accessibility breaks after install (silent `-1719` in
+`~/.claudedeck/daemon.log`), the daemon's startup preflight now
+opens System Settings → Privacy automatically and prints a 3-step
+recovery block — the standard "remove + re-add the entry, then
+`launchctl kickstart -k gui/$UID/com.nickboy.claudedeck`". Toggle
+off+on often doesn't refresh the csreq cache on Tahoe; removing
+and re-adding always does.
 
 ## Git identity (local to this repo)
 
@@ -176,11 +218,15 @@ it live in `docs/ci.md`.
   osascript: click error -1719: osascript is not allowed assistive access.
   ```
 
-  Fix: add the bundle path to Accessibility, toggle on. The bundle
-  identifier is stable across rebuilds (see "Daemon ships as a `.app`
-  bundle" above), so the grant only needs to be set once. If a user
-  is on a pre-bundle install and just upgraded, they must remove any
-  prior `claudedeck-daemon` entry and add the new bundle.
+  Fix: add the bundle path to Accessibility, toggle on. **Grant
+  only survives rebuilds if the user installed the self-signed
+  Keychain cert** (see "Daemon ships as a `.app` bundle" above) —
+  otherwise ad-hoc codesign re-pins the DR to a new cdhash on every
+  `./install.sh` and TCC invalidates the grant. The daemon's startup
+  preflight catches this case: it opens System Settings → Privacy
+  automatically and prints a 3-step recovery block to daemon.log.
+  Toggle off+on often doesn't refresh the csreq cache on Tahoe;
+  removing and re-adding the entry via `+` always does.
 
 - **PreToolUse is gated on plugin subscription with a 590 s cap.** When
   a Stream Deck plugin is connected (`subs > 0`), the daemon holds the
