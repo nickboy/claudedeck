@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 /**
  * Historical marker string used when ClaudeDeck wrote `type: "command"`
@@ -189,6 +190,116 @@ function installStatusLine(settings: ClaudeSettings, scriptPath: string): void {
     type: "command",
     command: scriptPath,
   };
+}
+
+/**
+ * Patch every discoverable project-level `.claude/settings.local.json`
+ * with our statusLine. Claude Code does NOT merge user-level and
+ * project-level settings — if a project file exists, it wins
+ * outright. PR #49's user-level install missed every project that
+ * already had a settings file (e.g. obsidian, claudedeck workspace).
+ *
+ * Candidate roots scanned (each direct subdirectory's
+ * `.claude/settings.local.json` is patched if present):
+ *
+ *   1. Every entry returned by `claudedeckPatchProjects()` — by
+ *      default scans `~/workspace/*`. Users with projects elsewhere
+ *      can set `CLAUDEDECK_PATCH_PROJECTS` to a colon-separated
+ *      list of parent directories (e.g. `~/code:~/dev`).
+ *
+ *   2. The current working directory at install time (so running
+ *      `claudedeck install` from a project root patches it even
+ *      when the project lives outside `~/workspace`).
+ *
+ * Per file: skip if a custom statusLine already exists (anything
+ * whose command doesn't contain `claudedeck-statusline`); replace
+ * any existing claudedeck-statusline entry so a rebuild of the
+ * forwarder script picks up the new path.
+ */
+export function installStatusLineForProjects(
+  scriptPath: string,
+  extraProjects: readonly string[] = [],
+  log: (msg: string) => void = (m) => console.log(m),
+): { patched: number; skipped: number } {
+  const roots = projectRootsToScan(extraProjects);
+  let patched = 0;
+  let skipped = 0;
+  const seen = new Set<string>();
+  for (const project of roots) {
+    const settingsPath = join(project, ".claude", "settings.local.json");
+    if (seen.has(settingsPath)) continue;
+    seen.add(settingsPath);
+    if (!existsSync(settingsPath)) continue;
+    const result = patchProjectSettings(settingsPath, scriptPath, log);
+    if (result === "patched") patched += 1;
+    if (result === "skipped") skipped += 1;
+  }
+  return { patched, skipped };
+}
+
+/**
+ * Resolve the set of directories to scan for project-level settings.
+ * Each returned path is expected to be a project root (will get a
+ * `.claude/settings.local.json` check applied). Order:
+ *
+ *   1. Direct subdirectories of every parent in
+ *      `CLAUDEDECK_PATCH_PROJECTS` (colon-separated env var). When
+ *      unset, defaults to `~/workspace`.
+ *   2. `extraProjects` — additional project roots the caller wants
+ *      to include (typically just the install's cwd).
+ */
+function projectRootsToScan(extraProjects: readonly string[]): string[] {
+  const parents = (process.env.CLAUDEDECK_PATCH_PROJECTS ?? join(homedir(), "workspace"))
+    .split(":")
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => (p.startsWith("~/") ? join(homedir(), p.slice(2)) : p));
+  const roots: string[] = [...extraProjects];
+  for (const parent of parents) {
+    if (!existsSync(parent)) continue;
+    let entries: string[];
+    try {
+      entries = readdirSync(parent);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      const full = join(parent, name);
+      try {
+        if (statSync(full).isDirectory()) roots.push(full);
+      } catch {
+        // dead symlink, perms — skip
+      }
+    }
+  }
+  return roots;
+}
+
+function patchProjectSettings(
+  settingsPath: string,
+  scriptPath: string,
+  log: (msg: string) => void,
+): "patched" | "skipped" | "noop" {
+  const settings = readSettings(settingsPath);
+  const existing = settings.statusLine;
+  if (
+    existing &&
+    existing.type === "command" &&
+    typeof existing.command === "string" &&
+    !existing.command.includes(CLAUDEDECK_STATUSLINE_BASENAME)
+  ) {
+    log(
+      `claudedeck: project ${dirname(dirname(settingsPath))} has a custom statusLine` +
+        ` (${existing.command}); leaving it alone`,
+    );
+    return "skipped";
+  }
+  const before = existing?.command;
+  settings.statusLine = { type: "command", command: scriptPath };
+  if (before === scriptPath) return "noop";
+  writeSettings(settingsPath, settings);
+  log(`claudedeck: patched statusLine in ${settingsPath}`);
+  return "patched";
 }
 
 export function uninstallHooks(opts: UninstallOptions): void {

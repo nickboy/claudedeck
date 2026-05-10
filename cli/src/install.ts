@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { installHooks } from "../../hooks/install";
+import { installHooks, installStatusLineForProjects } from "../../hooks/install";
 import { DEFAULT_LABEL, writeLaunchAgentPlist } from "../../hooks/launchd";
 import type { CliIO } from "./claudedeck";
 import { type DoctorResult, formatDoctor } from "./doctor";
@@ -243,6 +243,19 @@ file = "${opts.claudedeckDir}/daemon.log"
     port,
     statusLineScriptPath: statuslineDest,
   });
+
+  // Project-level settings.local.json files override user-level
+  // entirely (Claude Code does NOT merge them). Scan known project
+  // roots and patch their statusLine so every project's sessions
+  // forward context to the daemon — otherwise only sessions running
+  // outside any patched-project directory pick up the user-level
+  // statusLine entry.
+  const projectsResult = installStatusLineForProjects(statuslineDest, [process.cwd()], (m) =>
+    io.stdout(`${m}\n`),
+  );
+  io.stdout(
+    `statusline projects: patched=${projectsResult.patched} skipped=${projectsResult.skipped}\n`,
+  );
 
   const plistPath = join(opts.launchAgentsDir, `${DEFAULT_LABEL}.plist`);
   writeLaunchAgentPlist(plistPath, {
