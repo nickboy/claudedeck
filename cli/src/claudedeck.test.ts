@@ -42,7 +42,8 @@ const baseOpts = (override: Partial<CliOptions> = {}): CliOptions => ({
   claudedeckDir,
   claudeSettingsPath,
   launchAgentsDir,
-  binaryPath: "/fake/bin/claudedeck-daemon",
+  binDir: "/fake/bin",
+  binaryPath: "/fake/bin/ClaudeDeckDaemon.app/Contents/MacOS/claudedeck-daemon",
   runLaunchctl: false,
   ...override,
 });
@@ -105,7 +106,7 @@ describe("claudedeck setup", () => {
     expect(existsSync(plistPath)).toBe(true);
     const plist = readFileSync(plistPath, "utf8");
     expect(plist).toContain(DEFAULT_LABEL);
-    expect(plist).toContain("/fake/bin/claudedeck-daemon");
+    expect(plist).toContain("/fake/bin/ClaudeDeckDaemon.app/Contents/MacOS/claudedeck-daemon");
   });
 
   test("is idempotent — running twice doesn't duplicate hooks", async () => {

@@ -12,6 +12,15 @@ export interface CliOptions {
   claudedeckDir: string;
   claudeSettingsPath: string;
   launchAgentsDir: string;
+  /**
+   * Directory holding the installed `claudedeck` CLI wrapper and the
+   * `ClaudeDeckDaemon.app` bundle. Defaults to `~/.local/bin`.
+   */
+  binDir: string;
+  /**
+   * Absolute path to the daemon's compiled Mach-O binary inside the
+   * `.app` bundle. Used by doctor's `daemon-binary` check.
+   */
   binaryPath: string;
   /**
    * If true, `setup` runs `launchctl bootstrap`. Default true in production,
@@ -67,11 +76,15 @@ Commands:
 
 export function defaultCliOptions(): CliOptions {
   const home = homedir();
+  const binDir = join(home, ".local", "bin");
   return {
     claudedeckDir: join(home, ".claudedeck"),
     claudeSettingsPath: join(home, ".claude", "settings.local.json"),
     launchAgentsDir: join(home, "Library", "LaunchAgents"),
-    binaryPath: join(home, ".local", "bin", "claudedeck-daemon"),
+    binDir,
+    // Daemon ships as a .app bundle (see cli/src/install.ts → DAEMON_APP_NAME).
+    // doctor's daemon-binary check needs the actual Mach-O path inside.
+    binaryPath: join(binDir, "ClaudeDeckDaemon.app", "Contents", "MacOS", "claudedeck-daemon"),
     runLaunchctl: true,
   };
 }
@@ -130,7 +143,7 @@ async function runInstallCommand(
   return runInstall(
     {
       repoRoot,
-      binDir: dirname(opts.binaryPath),
+      binDir: opts.binDir,
       claudedeckDir: opts.claudedeckDir,
       claudeSettingsPath: opts.claudeSettingsPath,
       launchAgentsDir: opts.launchAgentsDir,

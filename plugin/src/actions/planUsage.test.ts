@@ -25,6 +25,17 @@ describe("renderPlanUsage — empty states", () => {
     expect(out.title.toLowerCase()).toContain("401");
     expect(out.alert).toBe(true);
   });
+
+  test("truncates a long error message to 18 chars (no longer 12)", () => {
+    // Earlier the limit was 12 which clipped most useful prefixes like
+    // "access token expired" → "access toke…". 18 keeps enough context
+    // to identify the cause. truncate(n) does slice(0, n-1) + "…",
+    // so n=18 yields 17 leading chars + ellipsis.
+    const reason = "access token expired or invalid";
+    const out = renderPlanUsage([], "fiveHour", reason);
+    expect(out.title).toContain("error: access token expi…");
+    expect(out.title).not.toContain("error: access toke…"); // 12-char form
+  });
 });
 
 describe("renderPlanUsage — metric thresholds", () => {
