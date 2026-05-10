@@ -1,43 +1,46 @@
 import { spawn } from "node:child_process";
 
 /**
- * Build the AppleScript that activates Ghostty.app and selects the
- * tab whose `focused terminal pid` is in `ancestorPids` — the chain
- * recorded by ptyRunner at startup.
+ * Where a session:jump press should land. Always Ghostty — ClaudeDeck
+ * only manages Ghostty terminal sessions. Slots for non-Ghostty
+ * sessions (Claude.app desktop conversations) are filtered client-
+ * side by the plugin so they never reach this code.
  *
- * Two-step strategy needed because Ghostty's AS dictionary makes
- * `selected tab` of window READ-ONLY (verified — `set selected tab
- * of window to t` errors with -10006 "Can't set"). The dictionary
- * exposes a getter but no setter, no `select` method on tabs, no
- * `to frontmost` hook. So we:
+ * - `ghostty-tab` with non-empty `ancestorPids`: activate Ghostty +
+ *   click the matching tab in the Window menu (pid match against
+ *   `focused terminal` of each tab).
  *
- *   1. AS finds the matching tab and captures its `name` (title).
- *   2. System Events clicks the menu item with that name in the
- *      Window menu of Ghostty's process — macOS routes the click
- *      to that tab, same as if the user picked it from the menu.
+ * - `ghostty-tab` with empty `ancestorPids`: bare activate, no tab
+ *   pick. Fallback for the rare case the daemon dispatched a jump
+ *   for a slot that lost its linkage between display and press.
+ */
+export type JumpTarget = { kind: "ghostty-tab"; ancestorPids: number[] };
+
+/**
+ * Build the AppleScript for a given jump target.
  *
- * Why match by pid list rather than by title alone: titles get
+ * Pure / synchronous — tests assert on the script shape; runtime
+ * (`runJump`) hands the same string to `osascript -e`.
+ *
+ * Why match Ghostty tabs by pid list rather than title: titles get
  * clobbered by OMZ termsupport.zsh and by Claude itself (verified —
- * see `docs/2026-04-21-jump-to-tab-feasibility.md` §6.0). Process
- * tree is the only stable identifier.
- *
- * Why a pid LIST rather than one shellPid: Ghostty reports the
+ * see `docs/2026-04-21-jump-to-tab-feasibility.md` §6.0). And why a
+ * pid LIST rather than a single shellPid: Ghostty reports the
  * foreground process group leader, which can be ptyRunner / bun /
  * bash / zsh depending on what's running. We send all of them and
  * AS matches whichever one Ghostty has cached for that tab.
  *
- * If no match is found we fall back to bare `activate` so the user
- * lands on Ghostty's foreground — they can ⌘-click the right tab.
- *
- * Pure / synchronous — exposed so tests can assert the script shape
- * without forking osascript.
+ * Why click via System Events instead of `set selected tab`:
+ * Ghostty's AS dictionary makes `selected tab` of window READ-ONLY
+ * (verified — `set selected tab of window to t` errors with
+ * -10006 "Can't set"). Clicking the matching menu item in the
+ * Window menu is the only way to programmatically pick a tab.
  */
-export function buildGhosttyAppleScript(ancestorPids: number[] | undefined): string {
-  const validPids = (ancestorPids ?? []).filter((p) => Number.isInteger(p) && p > 0);
+export function buildAppleScript(target: JumpTarget): string {
+  const validPids = target.ancestorPids.filter((p) => Number.isInteger(p) && p > 0);
   if (validPids.length === 0) {
     return 'tell application "Ghostty" to activate';
   }
-  // AS list literal: `{1, 2, 3}` — the `is in` operator works against it.
   const asList = `{${validPids.join(", ")}}`;
   return `tell application "Ghostty"
   activate
@@ -55,33 +58,58 @@ export function buildGhosttyAppleScript(ancestorPids: number[] | undefined): str
   end repeat
 end tell
 
-if targetName is not "" then
-  tell application "System Events"
-    tell process "ghostty"
-      try
-        click menu item targetName of menu "Window" of menu bar 1
-      end try
-    end tell
+if targetName is "" then
+  return "no match"
+end if
+
+-- Wait for Ghostty to actually become frontmost before clicking
+-- its menu. \`activate\` returns immediately; AppKit may take a few
+-- frames to focus the app, and clicking the Window menu before
+-- then hits a stale UI tree (silent no-op even though SE is
+-- accessible). 200ms covers a slow-switch worst case.
+delay 0.2
+tell application "System Events"
+  tell process "ghostty"
+    try
+      click menu item targetName of menu "Window" of menu bar 1
+      return "click ok: " & targetName
+    on error errMsg number errNum
+      return "click error " & errNum & ": " & errMsg
+    end try
   end tell
-end if`;
+end tell`;
 }
 
 /**
- * Spawn `osascript` to run the focus script. Detached + stdio:ignore
- * so we never block the daemon — a slow AppleScript shouldn't hold
- * up the WS message loop. Errors are swallowed because they're
- * irrelevant to the user (worst case Ghostty doesn't focus and they
- * ⌘-Tab manually).
+ * Spawn `osascript` to run the focus script. Detached so a slow
+ * AppleScript can't block the WS message loop, but we DO capture
+ * stderr — silent failures here used to hide real config problems
+ * (most commonly: macOS Accessibility permission missing for the
+ * daemon binary, which prevents the System Events click from
+ * working). Stderr lines go to console.log so the user has a
+ * paper trail.
  */
-export function runGhosttyFocus(ancestorPids: number[] | undefined): void {
-  const script = buildGhosttyAppleScript(ancestorPids);
+export function runJump(target: JumpTarget): void {
+  const script = buildAppleScript(target);
   try {
     const proc = spawn("osascript", ["-e", script], {
       detached: true,
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    proc.stdout?.on("data", (chunk) => {
+      const msg = chunk.toString().trim();
+      if (msg) console.log(`osascript: ${msg}`);
+    });
+    proc.stderr?.on("data", (chunk) => {
+      const msg = chunk.toString().trim();
+      if (msg) console.log(`osascript stderr: ${msg}`);
+    });
+    proc.on("error", (err) => {
+      console.log(`osascript spawn error: ${err.message}`);
     });
     proc.unref();
-  } catch {
-    // osascript missing or spawn failed; silently degrade.
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.log(`osascript spawn failed: ${message}`);
   }
 }

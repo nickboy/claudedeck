@@ -57,6 +57,33 @@ claudedeck status           # GET /health on the live daemon
 Once at least one **newly-opened** Claude Code session has exchanged
 a message, `claudedeck status` will show `sessions >= 1`.
 
+## Pause / resume
+
+Sometimes you want ClaudeDeck out of the picture without going
+through a full `make uninstall` — debugging an unrelated AppleEvent
+issue, isolating a misbehaving Claude Code hook, or just turning the
+plugin off for a stretch. Two scripts are provided:
+
+```bash
+make disable   # stop daemon + park LaunchAgent plist as .disabled
+make enable    # restore the plist and reload launchd
+```
+
+`disable` only touches three things:
+
+1. `launchctl unload` on the LaunchAgent (stops the running daemon).
+2. SIGKILL any orphaned `claudedeck-daemon` (KeepAlive sometimes
+   races the unload).
+3. Renames `~/Library/LaunchAgents/com.nickboy.claudedeck.plist` to
+   `…claudedeck.plist.disabled` so launchd will not relaunch it on
+   next login.
+
+It does **not** delete `~/.local/bin/claudedeck-daemon`, your
+`~/.claudedeck/` config, or the Claude Code hooks in
+`settings.local.json`. `enable` is the strict inverse. If you've
+already run `make uninstall` you'll need `./install.sh` to put
+things back, not `make enable` — see [`scripts/enable.sh`](scripts/enable.sh).
+
 > **Known limitation:** Claude Code reads `settings.local.json` once at
 > session start. Sessions that were already running before you ran
 > `install.sh` will not route their hooks through the daemon — open a
@@ -90,6 +117,8 @@ make test           # bun test (121 tests at Phase 1.5)
 make doctor         # health check
 make roundtrip      # end-to-end smoke
 make install-dev    # install without launchd auto-start
+make disable        # stop daemon + park plist (no uninstall)
+make enable         # restore from disable
 make uninstall      # clean everything
 ```
 
@@ -102,6 +131,8 @@ make uninstall      # clean everything
 - `hooks/` — Claude Code `settings.local.json` merger + LaunchAgent
   plist builder (pure functions, both fully tested).
 - `plugin/` — Stream Deck plugin (Phase 2, not yet).
+- `scripts/` — operator helpers (`disable.sh`, `enable.sh`) for
+  pausing the LaunchAgent without a full uninstall.
 - `docs/plans/` — phase-by-phase execution plans.
 - `docs/deferred.md` — scope reductions with reconsider triggers.
 - `docs/ci.md` — CI + branch protection / ruleset config.

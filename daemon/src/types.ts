@@ -34,6 +34,16 @@ export interface SessionSnapshot {
   startedAt: number;
   lastActivityAt: number;
   hasPendingPermission: boolean;
+  /**
+   * True when the daemon has received a `pty-holder:link-session` for
+   * this sessionId — i.e., a `claudedeck claude` running in Ghostty
+   * has claimed it. Plugin uses this to filter slots: only sessions
+   * actually running in Ghostty get a Stream Deck slot. Sessions
+   * known to the daemon (via hooks) but never linked are typically
+   * Claude.app desktop conversations, which the user has explicitly
+   * said should NOT appear on Stream Deck.
+   */
+  linked: boolean;
 }
 
 export interface PendingPermissionSnapshot {
@@ -137,6 +147,22 @@ export type WsCommand =
       cwd: string;
       pid: number;
       ancestorPids?: number[];
+    }
+  /**
+   * PTY-holder → daemon: announce that the WS connection (already
+   * registered via `pty-holder:register`) belongs to claude session
+   * `sessionId`. Sent by ptyRunner once it detects the new session
+   * file claude creates in `~/.claude/projects/<cwd>/<sid>.jsonl`.
+   *
+   * This gives the daemon a 1:1 sessionId → pty-holder map for
+   * jump-to-tab. Without it, daemon falls back to cwd matching,
+   * which is ambiguous when multiple sessions share a cwd (desktop
+   * Claude Code + claudedeck claude in same project, multi-pane,
+   * etc.) and can jump to the wrong tab.
+   */
+  | {
+      type: "pty-holder:link-session";
+      sessionId: string;
     };
 
 export const MAX_SESSIONS = 10;

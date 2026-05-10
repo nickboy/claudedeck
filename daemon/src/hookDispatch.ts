@@ -58,10 +58,19 @@ export function dispatchHook(
   const sessionId = payload.session_id;
   if (!sessionId) return;
 
-  // SessionEnd is the one event where we must NOT auto-register: don't
-  // create a session just to tear it down.
+  // SessionEnd: mark the session done but DO NOT remove it. Claude
+  // Code fires this hook in scenarios that don't actually terminate
+  // the session (idle, /clear, transient subcommands), and removing
+  // would make the slot vanish from the Stream Deck even though the
+  // session is still typeable. If it really did end, the slot dims
+  // (state=done) which is enough signal; if claude is still alive,
+  // the next hook (UserPromptSubmit, PreToolUse, …) flips the state
+  // back to thinking/tool naturally. Skip auto-registration: only
+  // mark done for sessions we already know about.
   if (event === "SessionEnd") {
-    store.remove(sessionId);
+    if (store.get(sessionId)) {
+      store.update(sessionId, { state: "done", pendingPermission: null });
+    }
     return;
   }
 

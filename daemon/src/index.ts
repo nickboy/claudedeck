@@ -14,6 +14,57 @@ async function main(): Promise<void> {
   const running = await bootstrap({ configPath, version });
   console.log(`claudedeck daemon listening on http://127.0.0.1:${running.port}`);
 
+  // One-shot self-test: probe whether THIS process has been granted
+  // macOS Accessibility access (which `tell process … click …` needs).
+  //
+  // Earlier we used `tell application "System Events" to UI elements
+  // enabled` here, but that returns the system-wide assistive-services
+  // bool — true even when the caller itself is denied. Use the more
+  // specific path: `tell process "Ghostty" to count menu items` errors
+  // with code -1719 ("osascript is not allowed assistive access") when
+  // we lack permission, and returns a number when we have it. Probe
+  // against an app that's almost always running on Nick's machine; if
+  // Ghostty isn't open the script errors with a different (non-TCC)
+  // code which we treat as "inconclusive" and skip the failure log.
+  void (async () => {
+    const { spawn } = await import("node:child_process");
+    const proc = spawn(
+      "osascript",
+      [
+        "-e",
+        'tell application "System Events" to tell process "Finder" to count menu items of menu "View" of menu bar 1',
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    let stderr = "";
+    proc.stdout?.on("data", (c) => {
+      stdout += c.toString();
+    });
+    proc.stderr?.on("data", (c) => {
+      stderr += c.toString();
+    });
+    proc.on("close", (code) => {
+      const trimmedErr = stderr.trim();
+      if (code === 0) {
+        console.log("accessibility self-test: OK (System Events click is allowed)");
+        return;
+      }
+      // -1719 is the canonical TCC denial. Any error containing
+      // "assistive access" is the same condition.
+      if (trimmedErr.includes("-1719") || /assistive access/i.test(trimmedErr)) {
+        console.log(`accessibility self-test: DENIED — ${trimmedErr}`);
+        console.log(
+          "  → System Settings → Privacy & Security → Accessibility → enable claudedeck-daemon (remove + re-add if hash changed).",
+        );
+        return;
+      }
+      console.log(
+        `accessibility self-test: inconclusive code=${code} stdout=${JSON.stringify(stdout.trim())} stderr=${JSON.stringify(trimmedErr)}`,
+      );
+    });
+  })();
+
   const shutdown = async (signal: string): Promise<void> => {
     console.log(`received ${signal}, shutting down`);
     await running.shutdown();

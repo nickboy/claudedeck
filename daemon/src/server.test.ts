@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { type DaemonServer, startServer } from "./server";
+import { type DaemonServer, type JumpTarget, startServer } from "./server";
 import { StateStore } from "./stateStore";
 
 let store: StateStore;
@@ -296,13 +296,13 @@ describe("daemon HTTP server — pty-write keystroke routing", () => {
   });
 });
 
-describe("daemon HTTP server — session:jump → focusGhostty", () => {
+describe("daemon HTTP server — session:jump → 3-tier app focus", () => {
   /**
-   * Override the per-test server with one that captures focusGhostty
-   * calls so we can assert on the ancestorPids the daemon picks without
-   * actually spawning osascript.
+   * Override the per-test server with one that captures focusApp
+   * targets so we can assert on the routing decision without spawning
+   * osascript.
    */
-  let focusCalls: Array<number[] | undefined> = [];
+  let focusCalls: JumpTarget[] = [];
 
   beforeEach(async () => {
     focusCalls = [];
@@ -311,18 +311,23 @@ describe("daemon HTTP server — session:jump → focusGhostty", () => {
       host: "127.0.0.1",
       port: 0,
       store,
-      focusGhostty: (ancestorPids) => focusCalls.push(ancestorPids),
+      focusApp: (target) => focusCalls.push(target),
     });
     base = `http://127.0.0.1:${server.port}`;
   });
 
-  test("session:jump on a registered session forwards the holder's ancestorPids", async () => {
-    await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
-    const holder = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+  async function openSocket(): Promise<WebSocket> {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
-      holder.addEventListener("open", () => resolve(), { once: true });
-      holder.addEventListener("error", reject, { once: true });
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
     });
+    return ws;
+  }
+
+  test("linked pty-holder → ghostty-tab with ancestorPids", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
+    const holder = await openSocket();
     holder.send(
       JSON.stringify({
         type: "pty-holder:register",
@@ -331,47 +336,80 @@ describe("daemon HTTP server — session:jump → focusGhostty", () => {
         ancestorPids: [4242, 4001, 1093],
       }),
     );
+    holder.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "s1" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    const plugin = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
-    await new Promise<void>((resolve, reject) => {
-      plugin.addEventListener("open", () => resolve(), { once: true });
-      plugin.addEventListener("error", reject, { once: true });
-    });
+    const plugin = await openSocket();
     plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(focusCalls).toEqual([[4242, 4001, 1093]]);
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [4242, 4001, 1093] }]);
     holder.close();
     plugin.close();
   });
 
-  test("session:jump with no matching pty-holder still calls focuser with undefined (activate-only)", async () => {
-    // Session exists but no pty-holder is registered for its cwd.
-    // We still want to bring Ghostty forward so the user lands on it
-    // even if we can't pick the exact tab.
-    await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
-    const plugin = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
-    await new Promise<void>((resolve, reject) => {
-      plugin.addEventListener("open", () => resolve(), { once: true });
-      plugin.addEventListener("error", reject, { once: true });
-    });
-    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
+  test("unlinked session falls back to bare Ghostty activate (empty ancestorPids)", async () => {
+    // Plugin filters unlinked sessions out of slots, so they shouldn't
+    // even be pressable. But if a stray session:jump arrives (race
+    // between unlink and press), we still route to Ghostty — empty
+    // ancestorPids = bare activate at the AS level, no tab pick.
+    await postHook("SessionStart", { session_id: "ghost", cwd: "/proj-a" });
+    const plugin = await openSocket();
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "ghost" }));
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(focusCalls).toEqual([undefined]);
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [] }]);
     plugin.close();
   });
 
-  test("session:jump for an unknown session calls focuser with undefined (graceful)", async () => {
-    const plugin = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
-    await new Promise<void>((resolve, reject) => {
-      plugin.addEventListener("open", () => resolve(), { once: true });
-      plugin.addEventListener("error", reject, { once: true });
-    });
-    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "does-not-exist" }));
+  test("unknown session → bare Ghostty activate (graceful default)", async () => {
+    const plugin = await openSocket();
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "phantom" }));
     await new Promise((r) => setTimeout(r, 50));
-    expect(focusCalls).toEqual([undefined]);
+
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [] }]);
+    plugin.close();
+  });
+
+  test("link-session from a non-pty-holder ws is ignored (spoof guard)", async () => {
+    // A plugin (not registered as a pty-holder) tries to claim session
+    // s1. Daemon must drop the link; subsequent session:jump for s1
+    // should NOT see a linked holder. Routing falls through to bare
+    // Ghostty activate.
+    await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
+    const plugin = await openSocket();
+    plugin.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "s1" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [] }]);
+    plugin.close();
+  });
+
+  test("when holder disconnects, its session linkages are cleared", async () => {
+    await postHook("SessionStart", { session_id: "s1", cwd: "/proj-a" });
+    const holder = await openSocket();
+    holder.send(
+      JSON.stringify({
+        type: "pty-holder:register",
+        cwd: "/proj-a",
+        pid: 4242,
+        ancestorPids: [4242, 4001, 1093],
+      }),
+    );
+    holder.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "s1" }));
+    await new Promise((r) => setTimeout(r, 50));
+    holder.close();
+    // Wait for close handler.
+    await new Promise((r) => setTimeout(r, 50));
+
+    const plugin = await openSocket();
+    plugin.send(JSON.stringify({ type: "session:jump", sessionId: "s1" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Holder gone → no link → bare Ghostty activate.
+    expect(focusCalls).toEqual([{ kind: "ghostty-tab", ancestorPids: [] }]);
     plugin.close();
   });
 });
@@ -386,7 +424,7 @@ describe("daemon HTTP server — pty-holder ancestorPids registration", () => {
     expect(server.ptyHolderForSession("does-not-exist")).toBeUndefined();
   });
 
-  test("pty-holder:register stores ancestorPids and ptyHolderForSession exposes them", async () => {
+  test("pty-holder:register + link-session exposes ancestorPids via ptyHolderForSession", async () => {
     await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
@@ -401,7 +439,8 @@ describe("daemon HTTP server — pty-holder ancestorPids registration", () => {
         ancestorPids: [4242, 4001, 1093],
       }),
     );
-    // Allow the register to flush through the WS message handler.
+    ws.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "s1" }));
+    // Allow the register + link to flush through the WS message handler.
     await new Promise((r) => setTimeout(r, 50));
     const holder = server.ptyHolderForSession("s1");
     expect(holder).toBeDefined();
@@ -411,17 +450,103 @@ describe("daemon HTTP server — pty-holder ancestorPids registration", () => {
     ws.close();
   });
 
-  test("pty-holder:register without ancestorPids still works (backward compat)", async () => {
+  test("pty-holder:register without link-session does NOT bind via cwd match", async () => {
+    // The wrong-tab bug: a holder registered with the same cwd as a
+    // session must not be auto-bound to it. The link-session handshake
+    // is the only legitimate way to bind.
     await postHook("SessionStart", { session_id: "s1", cwd: "/x" });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
       ws.addEventListener("error", reject, { once: true });
     });
-    ws.send(JSON.stringify({ type: "pty-holder:register", cwd: "/x", pid: 4242 }));
+    ws.send(
+      JSON.stringify({
+        type: "pty-holder:register",
+        cwd: "/x",
+        pid: 4242,
+        ancestorPids: [4242, 4001, 1093],
+      }),
+    );
     await new Promise((r) => setTimeout(r, 50));
-    const holder = server.ptyHolderForSession("s1");
-    expect(holder?.ancestorPids).toBeUndefined();
+    expect(server.ptyHolderForSession("s1")).toBeUndefined();
+    ws.close();
+  });
+});
+
+describe("daemon HTTP server — link-session auto-registers missing sessions", () => {
+  test("link-session for an unknown sessionId auto-registers it with the holder's cwd", async () => {
+    // Recovery scenario: daemon was restarted while a `claudedeck claude`
+    // was alive. ptyRunner reconnects, sends pty-holder:register +
+    // pty-holder:link-session, but no SessionStart hook fires for the
+    // already-running claude. Without auto-register, daemon would never
+    // learn the session exists and the slot would never appear.
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "pty-holder:register",
+        cwd: "/recovered/proj",
+        pid: 5555,
+        ancestorPids: [5555, 5554],
+      }),
+    );
+    ws.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "recovered-sid" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    const session = store.get("recovered-sid");
+    expect(session).toBeDefined();
+    expect(session?.cwd).toBe("/recovered/proj");
+    expect(session?.state).toBe("idle");
+    ws.close();
+  });
+
+  test("link-session for an existing sessionId leaves the existing record intact", async () => {
+    // The session is already in the store (e.g. SessionStart fired
+    // earlier). link-session must not overwrite its state — it just
+    // adds the linkage.
+    await postHook("SessionStart", { session_id: "s1", cwd: "/orig" });
+    await postHook("UserPromptSubmit", { session_id: "s1" });
+    expect(store.get("s1")?.state).toBe("thinking");
+
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    // Holder reports a different cwd — auto-register should NOT happen
+    // (session already exists), so cwd stays /orig not /different.
+    ws.send(
+      JSON.stringify({
+        type: "pty-holder:register",
+        cwd: "/different",
+        pid: 7777,
+      }),
+    );
+    ws.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "s1" }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    const session = store.get("s1");
+    expect(session?.cwd).toBe("/orig");
+    expect(session?.state).toBe("thinking");
+    ws.close();
+  });
+
+  test("link-session from a non-pty-holder does NOT auto-register (spoof guard preserved)", async () => {
+    // Even if a stranger sends link-session, daemon must drop it.
+    // The auto-register codepath only runs after the holder check.
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    // No pty-holder:register here.
+    ws.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "spoofed" }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(store.get("spoofed")).toBeUndefined();
     ws.close();
   });
 });

@@ -1,8 +1,10 @@
 import type { ServerWebSocket } from "bun";
-import { runGhosttyFocus } from "./ghosttyFocus";
+import { type JumpTarget, runJump } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
 import type { PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
+
+export type { JumpTarget } from "./ghosttyFocus";
 
 export interface ServerOptions {
   host: string;
@@ -12,14 +14,15 @@ export interface ServerOptions {
   version?: string;
   /**
    * Side-effect invoked when a plugin sends `session:jump`. Receives
-   * the full ancestor PID chain that ptyRunner captured for the
-   * session — the daemon's AS impl tries each one against Ghostty's
-   * reported terminal pid so we work regardless of which level
-   * Ghostty surfaces. Defaults to `runGhosttyFocus` (osascript spawn).
-   * Tests inject a stub to assert the chain was forwarded correctly
-   * without spawning osascript.
+   * a tagged JumpTarget computed from the session's pty-holder
+   * linkage:
+   *   - linked holder    → ghostty-tab + ancestorPids
+   *   - cwd has a holder but session not linked → ghostty-bare
+   *   - no holder for cwd → claude-app
+   * Defaults to `runJump` (osascript spawn). Tests inject a stub
+   * to assert the target without running AppleScript.
    */
-  focusGhostty?: (ancestorPids: number[] | undefined) => void;
+  focusApp?: (target: JumpTarget) => void;
 }
 
 export interface PtyHolderInfo {
@@ -60,7 +63,7 @@ interface WsData {
 export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const { store } = opts;
   const version = opts.version ?? "0.0.0";
-  const focusGhostty = opts.focusGhostty ?? runGhosttyFocus;
+  const focusApp = opts.focusApp ?? runJump;
   const sockets = new Set<ServerWebSocket<WsData>>();
   // Per-session PTY-holder registry. Populated when a `claudedeck
   // claude` process sends `pty-holder:register` over its WS. Keyed by
@@ -74,6 +77,16 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   >();
   let nextWsId = 1;
 
+  // Explicit sessionId → pty-holder linkage. Populated when a
+  // pty-holder sends `pty-holder:link-session` (ptyRunner does this
+  // after watching `~/.claude/projects/<cwd>/` and detecting the new
+  // <sid>.jsonl file claude creates). Sessions without an entry here
+  // intentionally do NOT participate in jump-to-tab, even if a
+  // pty-holder exists with the same cwd — that fallback caused the
+  // wrong-tab bug for desktop Claude Code sessions sharing a cwd
+  // with a `claudedeck claude` invocation.
+  const sessionToHolder = new Map<string, ServerWebSocket<WsData>>();
+
   const broadcast = (event: WsEvent): void => {
     const line = JSON.stringify(event);
     for (const ws of sockets) ws.send(line);
@@ -81,16 +94,58 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
 
   // Hoisted so the WS message handler (defined inside Bun.serve, below)
   // can call this on session:jump without a forward reference.
+  // Strict linkage only — no cwd fallback. See sessionToHolder comment.
   const ptyHolderForSession = (sessionId: string): PtyHolderInfo | undefined => {
-    const session = store.get(sessionId);
-    if (!session?.cwd) return undefined;
-    for (const meta of ptyHolders.values()) {
-      if (meta.cwd === session.cwd) return meta;
-    }
-    return undefined;
+    const ws = sessionToHolder.get(sessionId);
+    if (!ws) return undefined;
+    return ptyHolders.get(ws);
   };
 
-  store.on("event", (event: WsEvent) => broadcast(event));
+  // ClaudeDeck only manages Ghostty terminal sessions; the plugin
+  // filters out unlinked sessions (Claude.app desktop conversations)
+  // so they never get a slot. By the time session:jump arrives here,
+  // the session is expected to have a linked pty-holder. If the link
+  // somehow vanished between display and press, fall back to bare
+  // Ghostty activate (empty ancestorPids → no tab pick).
+  const computeJumpTarget = (sessionId: string): JumpTarget => {
+    const linked = ptyHolderForSession(sessionId);
+    return { kind: "ghostty-tab", ancestorPids: linked?.ancestorPids ?? [] };
+  };
+
+  // Enrich every session:update with `linked` (whether a pty-holder
+  // has linked itself to this sessionId) before it goes out on the
+  // wire. Plugin filters slots on this flag.
+  store.on("event", (event: WsEvent) => {
+    if (event.type === "session:update") {
+      broadcast({
+        type: "session:update",
+        session: { ...event.session, linked: sessionToHolder.has(event.session.sessionId) },
+      });
+      return;
+    }
+    broadcast(event);
+  });
+
+  // Re-broadcast a session:update for `sid` whenever its linkage
+  // changes (link-session arrives, holder disconnects). The session
+  // object itself didn't change but the `linked` field did, and the
+  // plugin needs to re-evaluate whether to render a slot.
+  const rebroadcastLinkage = (sid: string): void => {
+    const session = store.get(sid);
+    if (!session) return;
+    broadcast({
+      type: "session:update",
+      session: {
+        sessionId: session.sessionId,
+        cwd: session.cwd,
+        state: session.state,
+        startedAt: session.startedAt,
+        lastActivityAt: session.lastActivityAt,
+        hasPendingPermission: !!session.pendingPermission,
+        linked: sessionToHolder.has(sid),
+      },
+    });
+  };
 
   const server = Bun.serve<WsData, never>({
     hostname: opts.host,
@@ -154,7 +209,12 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         const ready: WsEvent = { type: "daemon:ready", version };
         ws.send(JSON.stringify(ready));
         for (const session of store.list()) {
-          ws.send(JSON.stringify({ type: "session:update", session }));
+          ws.send(
+            JSON.stringify({
+              type: "session:update",
+              session: { ...session, linked: sessionToHolder.has(session.sessionId) },
+            }),
+          );
         }
         // Replay pending permissions for sessions whose PreToolUse
         // arrived during a plugin disconnect window. Without this,
@@ -203,6 +263,35 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           return;
         }
 
+        if (cmd.type === "pty-holder:link-session") {
+          // Only honour the link if this WS is already registered as
+          // a pty-holder; ignore otherwise so a random plugin can't
+          // spoof a session-to-holder binding.
+          const meta = ptyHolders.get(ws);
+          if (!meta) return;
+          sessionToHolder.set(cmd.sessionId, ws);
+          // Auto-register the session if missing. Covers the
+          // daemon-restart + ptyRunner-reconnect case: claude is
+          // alive but only fires SessionEnd from this point (no
+          // SessionStart, no UserPromptSubmit) until the user types
+          // again, so the daemon would otherwise never learn this
+          // session exists. Linkage tells us about a real, active
+          // claude — register it so the slot appears.
+          if (!store.get(cmd.sessionId)) {
+            store.register({ sessionId: cmd.sessionId, cwd: meta.cwd });
+            console.log(
+              `auto-registered session sid=${cmd.sessionId.slice(0, 8)} cwd=${meta.cwd} (via link-session)`,
+            );
+          }
+          console.log(
+            `ws-cmd pty-holder:link-session sid=${cmd.sessionId.slice(0, 8)} id=${ws.data.id}`,
+          );
+          // Linkage changed → re-broadcast so the plugin learns to
+          // start showing this session's slot (or update its render).
+          rebroadcastLinkage(cmd.sessionId);
+          return;
+        }
+
         // Plugin permission:respond — run existing logic (writes the
         // hookSpecificOutput body to the held HTTP response), THEN
         // additionally route a `pty-write` to any PTY holder whose
@@ -221,20 +310,24 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           return;
         }
 
-        // Plugin session:jump — bring Ghostty to the foreground and
-        // select the tab where this session is running. Pure side
-        // effect; doesn't change daemon state. shellPid (recorded in
-        // pty-holder:register) is the controlling shell ancestor PID
-        // that Ghostty's AS dictionary reports per tab. If we never
-        // got one (older ptyRunner, plain `claude` invocation, etc.),
-        // we still fire activate-only — Ghostty foregrounds, user
-        // ⌘-clicks the right tab themselves.
+        // Plugin session:jump — surface the app where this session
+        // lives. 3-tier routing:
+        //   1. Linked pty-holder → focus Ghostty + matching tab.
+        //   2. cwd has any pty-holder (e.g. `claudedeck claude --resume`
+        //      where the watcher couldn't auto-link) → bare Ghostty
+        //      activate, no tab pick.
+        //   3. No holder for cwd → Claude.app (desktop conversation).
+        // Pure side effect; doesn't change daemon state.
         if (cmd.type === "session:jump") {
-          const holder = ptyHolderForSession(cmd.sessionId);
+          const target = computeJumpTarget(cmd.sessionId);
           console.log(
-            `ws-cmd session:jump sid=${cmd.sessionId.slice(0, 8)} ancestorPids=[${(holder?.ancestorPids ?? []).join(",")}]`,
+            `ws-cmd session:jump sid=${cmd.sessionId.slice(0, 8)} target=${target.kind}${
+              target.kind === "ghostty-tab"
+                ? ` ancestorPids=[${target.ancestorPids.join(",")}]`
+                : ""
+            }`,
           );
-          focusGhostty(holder?.ancestorPids);
+          focusApp(target);
           return;
         }
 
@@ -243,6 +336,17 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
       close(ws) {
         sockets.delete(ws);
         ptyHolders.delete(ws);
+        // Drop any session linkages owned by the closed socket so a
+        // future session:jump for those ids doesn't return a dead
+        // holder. Re-broadcast so plugin removes the slot.
+        const orphanedSids: string[] = [];
+        for (const [sid, holderWs] of sessionToHolder.entries()) {
+          if (holderWs === ws) {
+            sessionToHolder.delete(sid);
+            orphanedSids.push(sid);
+          }
+        }
+        for (const sid of orphanedSids) rebroadcastLinkage(sid);
         console.log(`ws close id=${ws.data.id} (${sockets.size} remaining)`);
       },
     },

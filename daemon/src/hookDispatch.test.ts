@@ -50,11 +50,48 @@ describe("dispatchHook", () => {
     expect(store.get("s1")?.state).toBe("done");
   });
 
-  test("SessionEnd removes the session", () => {
+  test("SessionEnd marks the session done but keeps it in the store", () => {
+    // Claude Code fires SessionEnd in scenarios that don't actually
+    // terminate the session (idle, /clear, transient subcommands).
+    // Removing the session caused slots to vanish on the Stream Deck
+    // even though the user could still type into that claude — the
+    // slot would only reappear on the next UserPromptSubmit. Marking
+    // 'done' instead keeps the slot visible (dimmed) and lets a
+    // subsequent hook flip it back to thinking/tool naturally.
     const store = makeStore();
     dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
     dispatchHook("SessionEnd", { session_id: "s1" }, store);
-    expect(store.get("s1")).toBeUndefined();
+    const session = store.get("s1");
+    expect(session).toBeDefined();
+    expect(session?.state).toBe("done");
+    expect(session?.pendingPermission).toBeFalsy();
+  });
+
+  test("SessionEnd clears any pending permission so the slot doesn't stay red", () => {
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook(
+      "PreToolUse",
+      { session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } },
+      store,
+    );
+    expect(store.get("s1")?.pendingPermission).toBeTruthy();
+    dispatchHook("SessionEnd", { session_id: "s1" }, store);
+    expect(store.get("s1")?.pendingPermission).toBeFalsy();
+    expect(store.get("s1")?.state).toBe("done");
+  });
+
+  test("UserPromptSubmit after SessionEnd flips state back to thinking (session resurrected naturally)", () => {
+    // When claude fires SessionEnd prematurely, the user often types
+    // again — that's our cue the session is still alive. The state
+    // transition handles it: SessionEnd → done, then UserPromptSubmit
+    // → thinking. No special resurrection logic needed.
+    const store = makeStore();
+    dispatchHook("SessionStart", { session_id: "s1", cwd: "/a" }, store);
+    dispatchHook("SessionEnd", { session_id: "s1" }, store);
+    expect(store.get("s1")?.state).toBe("done");
+    dispatchHook("UserPromptSubmit", { session_id: "s1" }, store);
+    expect(store.get("s1")?.state).toBe("thinking");
   });
 
   test("Notification bumps lastActivityAt without changing state", async () => {
@@ -97,6 +134,9 @@ describe("dispatchHook", () => {
   });
 
   test("SessionEnd for unknown session does NOT auto-register", () => {
+    // We still want to skip auto-registration for SessionEnd; the
+    // mark-done behaviour only applies to sessions we already know
+    // about.
     const store = makeStore();
     dispatchHook("SessionEnd", { session_id: "never-seen" }, store);
     expect(store.list()).toHaveLength(0);

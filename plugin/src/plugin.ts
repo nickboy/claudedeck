@@ -292,8 +292,43 @@ bridge.on("event", async (event: WsEvent) => {
     `event ${event.type} slots=${slotManager.size()} visible=${sessionSlotAction.actions.length}`,
   );
   switch (event.type) {
+    case "daemon:ready": {
+      // Treat this as "fresh start" — clear stale state so a daemon
+      // restart doesn't leave us with sessions the new daemon process
+      // doesn't know about. The daemon's `open` handler immediately
+      // follows up with session:update events for everything in its
+      // current store, so the slotManager will be repopulated with
+      // the actual live set.
+      slotManager.clear();
+      pendingBySession.clear();
+      focusedSessionId = undefined;
+      await repaintSlots();
+      await repaintPermissions();
+      await repaintMenu();
+      return;
+    }
     case "session:update": {
       const session = (event as { session: SessionSnapshot }).session;
+      // Filter: only sessions linked to a `claudedeck claude` running
+      // in Ghostty get a slot. Unlinked sessions (Claude.app desktop
+      // conversations) stay invisible to the Stream Deck — ClaudeDeck
+      // is intentionally Ghostty-only by user preference.
+      if (!session.linked) {
+        if (slotManager.sessionAt(0) /* any non-undefined check */) {
+          // No-op for unknown ids; slotManager.remove is idempotent.
+        }
+        slotManager.remove(session.sessionId);
+        if (pendingBySession.delete(session.sessionId)) {
+          await repaintPermissions();
+        }
+        if (session.sessionId === focusedSessionId) {
+          focusedSessionId = undefined;
+          await repaintPermissions();
+        }
+        await repaintSlots();
+        await repaintMenu();
+        return;
+      }
       slotManager.upsert(session);
       // Snapshot's hasPendingPermission is authoritative: if the
       // daemon has cleared a permission (via WS respond, PostToolUse,
