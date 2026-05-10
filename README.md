@@ -162,45 +162,54 @@ different ones:
 | Slot | Bind to | Used by |
 | --- | --- | --- |
 | Push-to-talk | `Fn` (default — leave alone) | Keyboard thumb tap |
-| **Hands-free** | **`F19`** | **Stream Deck** |
+| **Hands-free** | **`Ctrl+Option+Space`** | **Stream Deck** |
 
 You keep your muscle memory of "tap Fn while typing"; the Stream Deck
 key triggers hands-free toggle (tap to start, tap again to stop) via
-F19, which is a macOS keycode with no physical key on Apple keyboards
-— nothing else generates or listens to it, so it can't clash.
+`Ctrl+Option+Space`. That combo is pressable on every Mac keyboard
+(so Wispr's "record hotkey" UI accepts it without Karabiner-style
+remapping) and isn't bound by macOS or common editor / browser
+shortcuts.
 
 ### Setup (one-time)
 
 1. Install + launch Wispr Flow.
 2. Wispr Flow Settings → Shortcuts:
    - **Push-to-talk** — leave at default (`Fn`).
-   - **Hands-free** — change to `F19`. The setting UI should show
-     "F19", not "Fn".
+   - **Hands-free** — Change → press `Ctrl+Option+Space`. The
+     setting UI should show that combo.
 3. Press the **Wispr Flow** key on the Stream Deck. Wispr's dictation
    indicator appears; speak; tap again to stop.
 
 ### Override the hotkey
 
-If you'd rather use F18 (`79`), F20 (`90`), or another keycode, set:
+To use a different combo — e.g. if `Ctrl+Option+Space` clashes with a
+window manager you already run — set:
 
 ```toml
 [wispr]
-hotkey = 79
+hotkey = "ctrl+opt+w"
 ```
 
 in `~/.claudedeck/config.toml` and `make disable && make enable` (or
-`launchctl kickstart -k gui/$UID/com.nickboy.claudedeck.daemon`) to
-restart the daemon. The `Fn` keycode is **not** synthesizable from
-software — pick any other macOS keycode that Wispr Flow accepts.
+`launchctl kickstart -k gui/$UID/com.nickboy.claudedeck`) to restart
+the daemon. The same combo must be configured in Wispr Flow's
+hands-free slot.
+
+Combo grammar: `+`-delimited tokens. Modifiers are `cmd` / `ctrl` /
+`opt` / `shift` (`command` / `control` / `option` / `alt` aliases
+also accepted). The final token is a single character (`w`, `;`,
+…), the literal `space`, or a function key `f1` … `f20`. Wispr Flow
+itself requires at least one modifier.
 
 ### Diagnostic
 
 `tail -f ~/.claudedeck/daemon.log` while pressing the key:
 
-- Success: `ws-cmd wispr-flow:trigger keyCode=80` followed by
-  `osascript: key code 80 sent`.
+- Success: `ws-cmd wispr-flow:trigger hotkey=ctrl+opt+space` followed
+  by `osascript: wispr trigger sent`.
 - Accessibility missing for keystroke synthesis:
-  `osascript: key code 80 error 1002: osascript is not allowed to
+  `osascript: wispr trigger error 1002: osascript is not allowed to
   send keystrokes.` macOS gates keystroke synthesis on Accessibility
   separately from "click menu item" (which is what jump-to-tab uses).
   Even if Accessibility is already granted to

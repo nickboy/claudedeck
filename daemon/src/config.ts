@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse as parseToml } from "smol-toml";
+import { parseHotkey } from "./wisprFlowTrigger";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -22,14 +23,21 @@ export interface Config {
   };
   wispr: {
     /**
-     * macOS key code for the keystroke the daemon synthesizes when
-     * the Stream Deck Wispr Flow action is pressed. Must match the
-     * hotkey the user has assigned in Wispr Flow → Settings →
-     * Shortcuts → Hands-free. Defaults to 80 (F19): no Mac keyboard
-     * generates F19 in hardware, so it can't clash with anything
-     * the user types. Override via `[wispr] hotkey = 79` (F18) etc.
+     * Hotkey combo string the daemon synthesizes when the Stream
+     * Deck Wispr Flow action is pressed. Must match the hotkey
+     * assigned in Wispr Flow → Settings → Shortcuts → Hands-free.
+     *
+     * Format: `+`-delimited modifiers and a final key. Modifiers
+     * are `cmd` / `ctrl` / `opt` / `shift` (with `command` /
+     * `control` / `option` / `alt` aliases). Final key is a single
+     * character, `space`, or a function key `f1` … `f20`.
+     *
+     * Default: `"ctrl+opt+space"` — pressable on every Mac keyboard
+     * (so users can record it in Wispr Flow's recording UI without
+     * Karabiner) and unlikely to clash with editor / browser
+     * shortcuts.
      */
-    hotkey: number;
+    hotkey: string;
   };
 }
 
@@ -52,7 +60,7 @@ export const DEFAULT_CONFIG: Config = {
     pollIntervalMs: 60_000,
   },
   wispr: {
-    hotkey: 80,
+    hotkey: "ctrl+opt+space",
   },
 };
 
@@ -127,8 +135,16 @@ function validate(parsed: Record<string, unknown>, path: string): Config {
   }
 
   const wisprHotkey = wisprSection.hotkey ?? DEFAULT_CONFIG.wispr.hotkey;
-  if (!isPositiveInt(wisprHotkey)) {
-    throw new Error(`${path}: wispr.hotkey must be a positive integer (macOS key code)`);
+  if (typeof wisprHotkey !== "string") {
+    throw new Error(`${path}: wispr.hotkey must be a combo string (e.g. "ctrl+opt+space")`);
+  }
+  try {
+    // Validate at config-load time so a typo surfaces on daemon
+    // startup, not on the first key press.
+    parseHotkey(wisprHotkey);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`${path}: wispr.hotkey ${msg}`);
   }
 
   const stringOrDefault = (v: unknown, fallback: string): string =>

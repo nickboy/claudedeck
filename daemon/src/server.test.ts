@@ -429,7 +429,7 @@ describe("daemon HTTP server — wispr-flow:trigger", () => {
       },
       // Pass an explicit hotkey so the log line in server.ts
       // and any future assertions on it are deterministic.
-      wisprHotkey: 80,
+      wisprHotkey: "ctrl+opt+space",
     });
     base = `http://127.0.0.1:${server.port}`;
   });

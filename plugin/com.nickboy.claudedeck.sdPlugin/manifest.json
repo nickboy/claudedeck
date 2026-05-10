@@ -110,7 +110,7 @@
       "Name": "Wispr Flow",
       "UUID": "com.nickboy.claudedeck.wispr-flow",
       "Icon": "images/wispr-flow",
-      "Tooltip": "Trigger Wispr Flow dictation (set hands-free hotkey to F19).",
+      "Tooltip": "Trigger Wispr Flow dictation (set hands-free hotkey to Ctrl+Option+Space).",
       "SupportedInMultiActions": false,
       "States": [
         {

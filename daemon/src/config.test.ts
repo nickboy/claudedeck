@@ -129,25 +129,30 @@ cookie_path = "~/.custom/cookie"
     expect(() => loadConfig(path)).toThrow(/poll_interval_ms/);
   });
 
-  test("wispr.hotkey defaults to 80 (F19) when no wispr section present", () => {
+  test("wispr.hotkey defaults to ctrl+opt+space when no wispr section present", () => {
     const path = writeConfig("[daemon]\nhttp_port = 9127\n");
     const config = loadConfig(path);
-    expect(config.wispr.hotkey).toBe(80);
+    expect(config.wispr.hotkey).toBe("ctrl+opt+space");
   });
 
-  test("accepts wispr.hotkey override (e.g. 79 = F18)", () => {
-    const path = writeConfig("[wispr]\nhotkey = 79\n");
+  test("accepts wispr.hotkey override (e.g. ctrl+opt+w)", () => {
+    const path = writeConfig('[wispr]\nhotkey = "ctrl+opt+w"\n');
     const config = loadConfig(path);
-    expect(config.wispr.hotkey).toBe(79);
+    expect(config.wispr.hotkey).toBe("ctrl+opt+w");
   });
 
-  test("rejects non-positive wispr.hotkey", () => {
-    const path = writeConfig("[wispr]\nhotkey = 0\n");
+  test("rejects non-string wispr.hotkey", () => {
+    const path = writeConfig("[wispr]\nhotkey = 80\n");
     expect(() => loadConfig(path)).toThrow(/wispr\.hotkey/);
   });
 
-  test("rejects non-integer wispr.hotkey", () => {
-    const path = writeConfig("[wispr]\nhotkey = 1.5\n");
-    expect(() => loadConfig(path)).toThrow(/wispr\.hotkey/);
+  test("rejects unparseable wispr.hotkey at load time, not on first press", () => {
+    const path = writeConfig('[wispr]\nhotkey = "ctrl+nonsense"\n');
+    expect(() => loadConfig(path)).toThrow(/wispr\.hotkey.*unrecognized/);
+  });
+
+  test("rejects modifier-only wispr.hotkey", () => {
+    const path = writeConfig('[wispr]\nhotkey = "ctrl+shift"\n');
+    expect(() => loadConfig(path)).toThrow(/wispr\.hotkey.*non-modifier/);
   });
 });
