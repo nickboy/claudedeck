@@ -422,3 +422,145 @@ running in idle state and confirm:
 If any step fails, file with Wispr Flow support — the handler is
 clearly intentional based on the analytics events emitted, so a
 breakage would be a regression on their side.
+
+## URL scheme activation issue (post-implementation discovery)
+
+After integrating the URL-scheme path and shipping it to the user,
+two follow-up issues surfaced. The first was fixed in the same patch
+(`feat(wispr): push-to-talk UX`); the second remains a known caveat.
+
+### Issue 1: `open` activates the URL handler app by default
+
+**Symptom**: pressing the Stream Deck key brought Wispr Flow's window
+to the foreground, stealing focus from Ghostty + Claude Code where
+the user was typing.
+
+**Root cause**: `/usr/bin/open` defaults to bringing the target app
+to the foreground. Adding the `-g` ("background") flag tells
+LaunchServices not to activate the app:
+
+```bash
+open -g wispr-flow://start-hands-free
+```
+
+`-g` is sufficient to keep LaunchServices from activating Wispr
+Flow. **But** — see Issue 2 — Wispr Flow's own URL handler also
+calls `hubWindow.focus()` from inside Electron, which can steal
+focus regardless of how the URL was delivered.
+
+### Issue 2: Wispr Flow's deeplink dispatcher calls `hubWindow.focus()` itself
+
+**Discovered via decompilation of `Contents/Resources/app.asar`**.
+Wispr Flow's URL dispatcher (paraphrased):
+
+```js
+// runs at Electron app.on('open-url', …) entry
+hubWindow.focus();              // ← unconditional
+const t = new URL(e);
+const n = t.pathname.split(...);
+// then dispatches to start-hands-free / stop-hands-free / open / …
+```
+
+Even with `open -g`, when the URL reaches Wispr Flow's Electron
+process, the handler calls `hubWindow.focus()` before doing anything
+else. If Wispr Flow's hub window happens to be visible (or
+restorable), focus is stolen.
+
+**Why physical hotkey doesn't have this problem**: a real keyboard
+press goes through `IOHIDSystem → WindowServer →
+RegisterEventHotKey`, which posts a `kEventHotKeyPressed` directly
+into Wispr Flow's event queue and triggers the internal start
+function. It bypasses the URL dispatcher entirely, so
+`hubWindow.focus()` is never called.
+
+The Electron community is aware — there's a long-standing feature
+request for `dontAutoFocusAppOnOpenUrl` ([electron #42051](https://github.com/electron/electron/issues/42051),
+opened May 2024, unresolved as of this writing).
+
+### Mitigation pattern: focus-restore after URL fire
+
+Standard pattern from Hammerspoon, Raycast, BetterTouchTool, and
+Rectangle: after firing the URL, wait ~250-300 ms for the receiver
+to finish its activation/focus dance, then yank focus back to the
+intended target.
+
+```ts
+import { runJump } from "./ghosttyFocus";
+
+const FOCUS_RESTORE_DELAY_MS = 300; // tune 200–400 ms
+
+export function startDictation(ancestorPids: number[]): void {
+  spawn("open", ["-g", "wispr-flow://start-hands-free"], {
+    detached: true, stdio: "ignore",
+  }).unref();
+  // < 0 ms — Wispr Flow's hubWindow.focus() hasn't fired yet
+  // > 400 ms — visible flash for the user
+  setTimeout(
+    () => runJump({ kind: "ghostty-tab", ancestorPids }),
+    FOCUS_RESTORE_DELAY_MS,
+  );
+}
+```
+
+This works because Wispr Flow's text-paste path uses Accessibility /
+CGEventPost against the **frontmost window at the moment of paste**
+(i.e. when the user finishes speaking), not at the moment of
+recording start. So as long as we restore Ghostty focus before the
+user finishes speaking, the transcribed text lands in Ghostty.
+
+ClaudeDeck has all the plumbing for this restore: `daemon/src/ghosttyFocus.ts`
+already implements `runJump({kind: "ghostty-tab", ancestorPids})`,
+and the daemon's session registry tracks `ancestorPids` per session.
+
+### Why not implemented yet
+
+The user verified the `-g`-only fix is acceptable in their workflow
+("可以了，非常好"). Wispr Flow's `hubWindow.focus()` impact varies
+based on whether the hub window is visible at the time:
+
+- Hub window already hidden / minimised → focus shift is
+  effectively invisible; user perceives no problem.
+- Hub window visible somewhere on screen → focus visibly steals to
+  Wispr Flow.
+
+Implementing the focus-restore preemptively adds:
+
+1. A 200–400 ms window where focus visibly flickers to Wispr Flow.
+2. A dependency on knowing the "intended target session" at the
+   moment of press — currently the plugin doesn't pass that to the
+   daemon (`wispr-flow:start` carries no sessionId).
+3. Cold-start handling: first-launch Wispr Flow takes longer than
+   400 ms to settle, breaking the fixed-delay assumption.
+
+If a user reports the focus steal in practice, the implementation
+path is:
+
+- Plugin: include `focusedSessionId` in the `wispr-flow:start` /
+  `wispr-flow:stop` WS commands so the daemon knows where to
+  restore focus to.
+- Daemon: after the `open` spawn, schedule `runJump` with the
+  session's `ancestorPids`. Both start and stop need the restore
+  (Wispr Flow's `hubWindow.focus()` runs on every deeplink).
+- For cold-start robustness, replace the fixed `setTimeout` with
+  an `NSWorkspaceDidActivateApplicationNotification` listener via
+  bun:ffi — restores focus the moment Wispr Flow finishes
+  activating, not after a hard-coded delay.
+
+### Stop deeplink semantics worth verifying
+
+The stop handler's precondition is `status === Listening &&
+isLocked`. If the start path doesn't set `isLocked = true` when
+invoked via deeplink (vs hotkey), `stop-hands-free` would no-op
+and the user would be stuck with hands-free running.
+
+Verify if you observe stuck-recording behavior:
+
+```bash
+# Wispr Flow's analytics log (path may vary)
+ls "$HOME/Library/Logs/Wispr Flow/"
+# Look for DeeplinkStopHandsFree events with success:false
+```
+
+If `reason: not_in_hands_free_mode` appears, file a bug with Wispr
+Flow asking them to set `isLocked` consistently across the deeplink
+and hotkey start paths.
