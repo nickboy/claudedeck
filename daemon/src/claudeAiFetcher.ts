@@ -160,57 +160,115 @@ export async function loadAccessToken(
 }
 
 /**
- * Walk the usage endpoint's response JSON and extract the three metrics
- * we surface (fiveHour, sevenDay, extraUsage). Defensive against field
- * renames — matches the shape AgentDeck handles upstream.
+ * Walk the usage endpoint's response JSON and extract every metric
+ * we can recognise. Three explicit buckets (fiveHour / sevenDay /
+ * extraUsage) plus a generic pass that picks up any `*_weekly` /
+ * `weekly_*` key Anthropic adds later — most recently the "Claude
+ * Design" weekly limit, which the user's screenshot showed but
+ * which we never plucked because the key name wasn't in our list.
+ * Defensive against field renames — matches the shape AgentDeck
+ * handles upstream.
  */
 export function parsePlanUsageResponse(body: unknown, fetchedAt: number): PlanUsageSnapshot {
   const b = (body ?? {}) as Record<string, unknown>;
   const metrics: PlanMetric[] = [];
+  const consumedKeys = new Set<string>();
 
-  const five = pluckBucket(b.five_hour ?? b.fiveHour);
-  if (five) {
-    metrics.push({
-      key: "fiveHour",
-      label: "5h session",
-      percentUsed: five.percentUsed,
-      resetAt: five.resetAt,
-      detail: five.detail,
-    });
+  const consume = (key: string): void => {
+    consumedKeys.add(key);
+  };
+
+  const fiveKey = "five_hour" in b ? "five_hour" : "fiveHour" in b ? "fiveHour" : null;
+  if (fiveKey) {
+    const five = pluckBucket(b[fiveKey]);
+    if (five) {
+      metrics.push({
+        key: "fiveHour",
+        label: "5h session",
+        percentUsed: five.percentUsed,
+        resetAt: five.resetAt,
+        detail: five.detail,
+      });
+    }
+    consume(fiveKey);
   }
 
-  const seven = pluckBucket(b.seven_day ?? b.sevenDay);
-  if (seven) {
-    metrics.push({
-      key: "sevenDay",
-      label: "7d all models",
-      percentUsed: seven.percentUsed,
-      resetAt: seven.resetAt,
-      detail: seven.detail,
-    });
+  const sevenKey = "seven_day" in b ? "seven_day" : "sevenDay" in b ? "sevenDay" : null;
+  if (sevenKey) {
+    const seven = pluckBucket(b[sevenKey]);
+    if (seven) {
+      metrics.push({
+        key: "sevenDay",
+        label: "7d all models",
+        percentUsed: seven.percentUsed,
+        resetAt: seven.resetAt,
+        detail: seven.detail,
+      });
+    }
+    consume(sevenKey);
   }
 
-  const extra = (b.extra_usage ?? b.extraUsage ?? null) as Record<string, unknown> | null;
-  if (extra && typeof extra === "object") {
-    const enabled = Boolean(extra.is_enabled ?? extra.enabled);
-    const used = typeof extra.used_credits === "number" ? extra.used_credits : 0;
-    const limit =
-      typeof extra.monthly_limit === "number"
-        ? extra.monthly_limit
-        : typeof extra.monthlyLimit === "number"
-          ? (extra.monthlyLimit as number)
-          : 0;
-    const pct = pickPercent(extra.utilization) ?? (limit > 0 ? (used / limit) * 100 : 0);
+  const extraKey = "extra_usage" in b ? "extra_usage" : "extraUsage" in b ? "extraUsage" : null;
+  if (extraKey) {
+    const extra = b[extraKey] as Record<string, unknown> | null;
+    if (extra && typeof extra === "object") {
+      const enabled = Boolean(extra.is_enabled ?? extra.enabled);
+      const used = typeof extra.used_credits === "number" ? extra.used_credits : 0;
+      const limit =
+        typeof extra.monthly_limit === "number"
+          ? extra.monthly_limit
+          : typeof extra.monthlyLimit === "number"
+            ? (extra.monthlyLimit as number)
+            : 0;
+      const pct = pickPercent(extra.utilization) ?? (limit > 0 ? (used / limit) * 100 : 0);
+      metrics.push({
+        key: "extraUsage",
+        label: "extra credits",
+        percentUsed: pct,
+        resetAt: null,
+        detail: enabled ? `$${used.toFixed(0)}/$${limit}` : "off",
+      });
+    }
+    consume(extraKey);
+  }
+
+  // Generic weekly bucket pass. Any top-level key that *contains*
+  // `weekly` (e.g. `weekly_claude_design`, `claude_design_weekly`,
+  // `weekly_sonnet_only`) and parses as a bucket gets surfaced as a
+  // metric with the same `weeklyOther` key. The label is the raw
+  // key name, lightly humanised, so the user can recognise which
+  // bucket they're looking at on the Stream Deck cycle.
+  //
+  // Once the actual Claude Design key name is confirmed in
+  // daemon.log (`plan response shape: keys=[…]`), it gets promoted
+  // to a first-class explicit bucket with a curated label.
+  for (const [key, value] of Object.entries(b)) {
+    if (consumedKeys.has(key)) continue;
+    if (!/weekly/i.test(key)) continue;
+    const bucket = pluckBucket(value);
+    if (!bucket) continue;
     metrics.push({
-      key: "extraUsage",
-      label: "extra credits",
-      percentUsed: pct,
-      resetAt: null,
-      detail: enabled ? `$${used.toFixed(0)}/$${limit}` : "off",
+      key: "weeklyOther",
+      label: humaniseKey(key),
+      percentUsed: bucket.percentUsed,
+      resetAt: bucket.resetAt,
+      detail: bucket.detail,
     });
   }
 
   return { metrics, fetchedAt };
+}
+
+/**
+ * Turn `weekly_claude_design` into `Weekly Claude Design`. Best-
+ * effort — the goal is something readable on a Stream Deck cycle,
+ * not a perfect title-cased label.
+ */
+function humaniseKey(key: string): string {
+  return key
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim();
 }
 
 function pickPercent(value: unknown): number | undefined {
