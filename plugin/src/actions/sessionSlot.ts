@@ -219,18 +219,20 @@ export interface SessionSlotActionDeps {
 }
 
 /**
- * Map MK.2 key coordinates to the 0-indexed slot number. Keys on rows
- * 0-1 (the top two rows) map to slots 0-9 in reading order (left→right,
- * top→bottom). Row 2 is reserved for permission / plan / menu keys and
- * returns undefined here, leaving its display handled by other actions.
+ * Map MK.2 key coordinates to the 0-indexed slot number. Slots live
+ * on row 0 only (was rows 0+1 before the 5-session layout overhaul).
+ * Row 1 is now permission / wispr / plan and row 2 is page-nav +
+ * menu — both handled by other action UUIDs. Returning undefined
+ * for off-row coordinates leaves those keys' display to whichever
+ * action UUID is assigned to them by the profile.
  */
 export function slotFromCoordinates(
   coords: { column: number; row: number } | undefined,
 ): number | undefined {
   if (!coords) return undefined;
-  if (coords.row < 0 || coords.row > 1) return undefined;
+  if (coords.row !== 0) return undefined;
   if (coords.column < 0 || coords.column > 4) return undefined;
-  return coords.row * 5 + coords.column;
+  return coords.column;
 }
 
 /**

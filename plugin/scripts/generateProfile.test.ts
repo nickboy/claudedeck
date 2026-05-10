@@ -46,7 +46,10 @@ describe("buildProfileManifests", () => {
     expect(profileManifest.Name).toBe("");
     const ctrl = profileManifest.Controllers[0];
     expect(ctrl?.Type).toBe("Keypad");
-    expect(Object.keys(ctrl?.Actions ?? {}).length).toBe(15);
+    // Layout: 5 session slots (row 0) + 5 fn keys (row 1) + 3 row-2
+    // keys (prev | menu | next) = 13. Cols 1 and 3 of row 2 are
+    // intentionally unmapped (left blank for the user).
+    expect(Object.keys(ctrl?.Actions ?? {}).length).toBe(13);
   });
 
   test("each slot in DEFAULT_LAYOUT lands at its declared coordinate", () => {
@@ -57,31 +60,40 @@ describe("buildProfileManifests", () => {
       FIXED_PAGE,
     );
     const actions = profileManifest.Controllers[0]?.Actions ?? {};
+    // Row 0: 5 session slots.
     expect(actions["0,0"]?.UUID).toBe("com.nickboy.claudedeck.session-slot");
-    expect(actions["4,1"]?.UUID).toBe("com.nickboy.claudedeck.session-slot");
-    expect(actions["0,2"]?.UUID).toBe("com.nickboy.claudedeck.permission.yes");
-    expect(actions["1,2"]?.UUID).toBe("com.nickboy.claudedeck.permission.no");
-    expect(actions["2,2"]?.UUID).toBe("com.nickboy.claudedeck.permission.always");
-    expect(actions["3,2"]?.UUID).toBe("com.nickboy.claudedeck.plan-usage");
-    expect(actions["4,2"]?.UUID).toBe("com.nickboy.claudedeck.menu");
+    expect(actions["4,0"]?.UUID).toBe("com.nickboy.claudedeck.session-slot");
+    // Row 1: permissions + wispr + plan.
+    expect(actions["0,1"]?.UUID).toBe("com.nickboy.claudedeck.permission.yes");
+    expect(actions["1,1"]?.UUID).toBe("com.nickboy.claudedeck.permission.no");
+    expect(actions["2,1"]?.UUID).toBe("com.nickboy.claudedeck.permission.always");
+    expect(actions["3,1"]?.UUID).toBe("com.nickboy.claudedeck.wispr-flow");
+    expect(actions["4,1"]?.UUID).toBe("com.nickboy.claudedeck.plan-usage");
+    // Row 2: prev | _ | menu | _ | next (cols 1 & 3 unmapped).
+    expect(actions["0,2"]?.UUID).toBe("com.elgato.streamdeck.page.previous");
+    expect(actions["1,2"]).toBeUndefined();
+    expect(actions["2,2"]?.UUID).toBe("com.nickboy.claudedeck.menu");
+    expect(actions["3,2"]).toBeUndefined();
+    expect(actions["4,2"]?.UUID).toBe("com.elgato.streamdeck.page.next");
   });
 
-  test("row 0 and row 1 are all session slots (keys 1-10)", () => {
+  test("row 0 is all session slots (5 of them)", () => {
     const { profileManifest } = buildProfileManifests(DEFAULT_LAYOUT, "X", FIXED_OUTER, FIXED_PAGE);
     const actions = profileManifest.Controllers[0]?.Actions ?? {};
     for (let col = 0; col < 5; col++) {
-      for (let row = 0; row < 2; row++) {
-        expect(actions[`${col},${row}`]?.UUID).toBe("com.nickboy.claudedeck.session-slot");
-      }
+      expect(actions[`${col},0`]?.UUID).toBe("com.nickboy.claudedeck.session-slot");
     }
   });
 
-  test("action entries let plugin own the title (LinkedTitle false, no hardcoded Title)", () => {
+  test("plugin action entries keep LinkedTitle false; page-nav opts in", () => {
     const { profileManifest } = buildProfileManifests(DEFAULT_LAYOUT, "X", FIXED_OUTER, FIXED_PAGE);
     const actions = profileManifest.Controllers[0]?.Actions ?? {};
     for (const entry of Object.values(actions)) {
       expect(entry.ActionID).toBe("00000000-0000-0000-0000-000000000000");
-      expect(entry.LinkedTitle).toBe(false);
+      // Plugin actions own their title via setTitle/setImage; page-nav
+      // (system) actions render their own title and need LinkedTitle.
+      const isPageNav = entry.UUID.startsWith("com.elgato.streamdeck.page.");
+      expect(entry.LinkedTitle).toBe(isPageNav);
       expect(entry.Name).toBeTruthy();
       expect(entry.Resources).toBeNull();
       expect(entry.State).toBe(0);

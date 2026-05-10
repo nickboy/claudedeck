@@ -211,4 +211,8 @@ export type WsCommand =
   | { type: "wispr-flow:start" }
   | { type: "wispr-flow:stop" };
 
-export const MAX_SESSIONS = 10;
+// Default LRU cap on tracked Claude Code sessions. Matches the
+// shipped Stream Deck profile, which arranges five slot keys
+// across row 0 only (was 10 across rows 0+1). Users can still bump
+// it via `[sessions] max = N` in `~/.claudedeck/config.toml`.
+export const MAX_SESSIONS = 5;

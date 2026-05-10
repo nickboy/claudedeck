@@ -30,7 +30,7 @@ export const DEFAULT_CONFIG: Config = {
     httpPort: 9127,
   },
   sessions: {
-    max: 10,
+    max: 5,
   },
   logging: {
     level: "info",

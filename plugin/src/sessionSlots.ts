@@ -9,17 +9,17 @@ export interface SessionSlotManagerOptions {
    * tests. Follows the pattern of `daemon/src/stateStore.ts`.
    */
   now: () => number;
-  /** Override cap (defaults to MAX_SESSIONS = 10). */
+  /** Override cap (defaults to MAX_SESSIONS, currently 5). */
   maxSlots?: number;
 }
 
 /**
- * Maintains up to N (default 10) active session snapshots in insertion
- * order, keyed by sessionId. Provides O(1) lookup from session → slot
- * index and slot index → session. When an (N+1)th session arrives, the
- * least-recently-active existing session is evicted and emitted as
- * `"evicted" (sessionId)` so the plugin wrapper can clear the vacated
- * Stream Deck key.
+ * Maintains up to N (default MAX_SESSIONS) active session snapshots
+ * in insertion order, keyed by sessionId. Provides O(1) lookup from
+ * session → slot index and slot index → session. When an (N+1)th
+ * session arrives, the least-recently-active existing session is
+ * evicted and emitted as `"evicted" (sessionId)` so the plugin
+ * wrapper can clear the vacated Stream Deck key.
  *
  * Pure class — no Stream Deck SDK imports — mirrors the shape of
  * daemon/src/stateStore.ts so it can be unit-tested with a fake clock.
