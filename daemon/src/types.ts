@@ -217,7 +217,17 @@ export type WsCommand =
    * side, where it belongs.
    */
   | { type: "wispr-flow:start" }
-  | { type: "wispr-flow:stop" };
+  | { type: "wispr-flow:stop" }
+  /**
+   * Plugin → daemon: synthesize an arrow keystroke into whatever app
+   * currently has focus (typically Ghostty + Claude Code). Lets the
+   * user scroll Claude Code's option-list prompts from the Stream
+   * Deck without alt-tabbing to the terminal. Plain arrow keys
+   * aren't hotkeys — they go straight to the focused window via
+   * the OS input dispatch, no WindowServer hotkey filter to fight.
+   */
+  | { type: "arrow:up" }
+  | { type: "arrow:down" };
 
 // Default LRU cap on tracked Claude Code sessions. Matches the
 // shipped Stream Deck profile, which arranges five slot keys

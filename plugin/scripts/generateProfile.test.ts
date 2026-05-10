@@ -46,10 +46,9 @@ describe("buildProfileManifests", () => {
     expect(profileManifest.Name).toBe("");
     const ctrl = profileManifest.Controllers[0];
     expect(ctrl?.Type).toBe("Keypad");
-    // Layout: 5 session slots (row 0) + 5 fn keys (row 1) + 3 row-2
-    // keys (prev | menu | next) = 13. Cols 1 and 3 of row 2 are
-    // intentionally unmapped (left blank for the user).
-    expect(Object.keys(ctrl?.Actions ?? {}).length).toBe(13);
+    // Layout: 5 session slots (row 0) + 5 fn keys (row 1) + 5 row-2
+    // keys (prev | ↑ | menu | ↓ | next) = 15. Full grid.
+    expect(Object.keys(ctrl?.Actions ?? {}).length).toBe(15);
   });
 
   test("each slot in DEFAULT_LAYOUT lands at its declared coordinate", () => {
@@ -69,11 +68,11 @@ describe("buildProfileManifests", () => {
     expect(actions["2,1"]?.UUID).toBe("com.nickboy.claudedeck.permission.always");
     expect(actions["3,1"]?.UUID).toBe("com.nickboy.claudedeck.wispr-flow");
     expect(actions["4,1"]?.UUID).toBe("com.nickboy.claudedeck.plan-usage");
-    // Row 2: prev | _ | menu | _ | next (cols 1 & 3 unmapped).
+    // Row 2: prev | ↑ | menu | ↓ | next.
     expect(actions["0,2"]?.UUID).toBe("com.elgato.streamdeck.page.previous");
-    expect(actions["1,2"]).toBeUndefined();
+    expect(actions["1,2"]?.UUID).toBe("com.nickboy.claudedeck.arrow-up");
     expect(actions["2,2"]?.UUID).toBe("com.nickboy.claudedeck.menu");
-    expect(actions["3,2"]).toBeUndefined();
+    expect(actions["3,2"]?.UUID).toBe("com.nickboy.claudedeck.arrow-down");
     expect(actions["4,2"]?.UUID).toBe("com.elgato.streamdeck.page.next");
   });
 

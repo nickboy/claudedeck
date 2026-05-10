@@ -133,6 +133,34 @@
           "FontSize": 14
         }
       ]
+    },
+    {
+      "Name": "Arrow Up",
+      "UUID": "com.nickboy.claudedeck.arrow-up",
+      "Icon": "images/arrow-up",
+      "Tooltip": "Send ↑ to the focused app (e.g. Claude Code option list).",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "images/arrow-up",
+          "TitleAlignment": "middle",
+          "FontSize": 14
+        }
+      ]
+    },
+    {
+      "Name": "Arrow Down",
+      "UUID": "com.nickboy.claudedeck.arrow-down",
+      "Icon": "images/arrow-down",
+      "Tooltip": "Send ↓ to the focused app (e.g. Claude Code option list).",
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "images/arrow-down",
+          "TitleAlignment": "middle",
+          "FontSize": 14
+        }
+      ]
     }
   ],
   "Category": "Developer Tools",

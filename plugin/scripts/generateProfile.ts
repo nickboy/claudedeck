@@ -74,7 +74,9 @@ export const DEFAULT_LAYOUT: readonly SlotSpec[] = [
   // Actions map — Stream Deck renders them as blank keys so the
   // user can drop their own actions there if they want.
   { col: 0, row: 2, uuid: PAGE_PREVIOUS_UUID, name: "Previous Page", linkedTitle: true },
+  { col: 1, row: 2, uuid: "com.nickboy.claudedeck.arrow-up", name: "Arrow Up" },
   { col: 2, row: 2, uuid: "com.nickboy.claudedeck.menu", name: "Menu" },
+  { col: 3, row: 2, uuid: "com.nickboy.claudedeck.arrow-down", name: "Arrow Down" },
   { col: 4, row: 2, uuid: PAGE_NEXT_UUID, name: "Next Page", linkedTitle: true },
 ] as const;
 

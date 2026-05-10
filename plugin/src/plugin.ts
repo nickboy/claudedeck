@@ -49,6 +49,7 @@ import type {
   SessionSnapshot,
   WsEvent,
 } from "../../daemon/src/types";
+import { renderArrowKey } from "./actions/arrowKey";
 import { type MenuView, renderMenu } from "./actions/menu";
 import {
   PERMISSION_DECISION,
@@ -223,6 +224,37 @@ class WisprFlowAction extends SingletonAction {
   }
 }
 
+// ─── Arrow keys (row 2 cols 1, 3) ────────────────────────────────────
+
+abstract class ArrowKeyAction extends SingletonAction {
+  abstract readonly direction: "up" | "down";
+
+  override async onWillAppear(ev: WillAppearEvent): Promise<void> {
+    const { title } = renderArrowKey(bridge.state);
+    await ev.action.setTitle(title);
+  }
+
+  override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+    plog(`keyDown arrow:${this.direction} bridge=${bridge.state}`);
+    const sent = bridge.send({ type: `arrow:${this.direction}` });
+    if (!sent) {
+      await ev.action.showAlert();
+      return;
+    }
+    await ev.action.showOk();
+  }
+}
+
+@action({ UUID: "com.nickboy.claudedeck.arrow-up" })
+class ArrowUpAction extends ArrowKeyAction {
+  readonly direction = "up" as const;
+}
+
+@action({ UUID: "com.nickboy.claudedeck.arrow-down" })
+class ArrowDownAction extends ArrowKeyAction {
+  readonly direction = "down" as const;
+}
+
 // ─── Menu (key 15) ───────────────────────────────────────────────────
 
 @action({ UUID: "com.nickboy.claudedeck.menu" })
@@ -262,6 +294,8 @@ const permissionActions = [
 ];
 const planUsageAction = new PlanUsageAction();
 const wisprFlowAction = new WisprFlowAction();
+const arrowUpAction = new ArrowUpAction();
+const arrowDownAction = new ArrowDownAction();
 const menuAction = new MenuAction();
 
 async function repaintPermissions(): Promise<void> {
@@ -473,6 +507,8 @@ streamDeck.actions.registerAction(sessionSlotAction);
 for (const inst of permissionActions) streamDeck.actions.registerAction(inst);
 streamDeck.actions.registerAction(planUsageAction);
 streamDeck.actions.registerAction(wisprFlowAction);
+streamDeck.actions.registerAction(arrowUpAction);
+streamDeck.actions.registerAction(arrowDownAction);
 streamDeck.actions.registerAction(menuAction);
 
 // Profile ships in the .sdPlugin bundle as ClaudeDeck.streamDeckProfile
