@@ -59,7 +59,7 @@ import {
   resolvePendingTarget,
 } from "./actions/permission";
 import { renderPlaceholder } from "./actions/placeholder";
-import { cyclePlanMode, renderPlanUsage } from "./actions/planUsage";
+import { cyclePlanMode, renderPlanUsage, renderPlanUsageImage } from "./actions/planUsage";
 import {
   SessionSlotAction,
   renderSessionSlot,
@@ -176,15 +176,22 @@ class PermissionAlwaysAction extends PermissionAction {
 @action({ UUID: "com.nickboy.claudedeck.plan-usage" })
 class PlanUsageAction extends SingletonAction {
   override async onWillAppear(ev: WillAppearEvent): Promise<void> {
-    const { title } = renderPlanUsage(planMetrics, planMode, planError);
-    await ev.action.setTitle(title);
+    const render = renderPlanUsage(planMetrics, planMode, planError);
+    await ev.action.setTitle(render.title);
+    await (ev.action as { setImage: (url: string) => Promise<void> }).setImage(
+      renderPlanUsageImage(render),
+    );
   }
 
   override async onKeyDown(ev: KeyDownEvent): Promise<void> {
     const keys = planMetrics.map((m) => m.key);
     if (keys.length === 0) return;
     planMode = cyclePlanMode(keys, planMode);
-    await ev.action.setTitle(renderPlanUsage(planMetrics, planMode, planError).title);
+    const render = renderPlanUsage(planMetrics, planMode, planError);
+    await ev.action.setTitle(render.title);
+    await (ev.action as { setImage: (url: string) => Promise<void> }).setImage(
+      renderPlanUsageImage(render),
+    );
   }
 }
 
@@ -331,8 +338,12 @@ async function repaintSlots(): Promise<void> {
 }
 
 async function repaintPlan(): Promise<void> {
-  const { title } = renderPlanUsage(planMetrics, planMode, planError);
-  for (const visible of planUsageAction.actions) await visible.setTitle(title);
+  const render = renderPlanUsage(planMetrics, planMode, planError);
+  const image = renderPlanUsageImage(render);
+  for (const visible of planUsageAction.actions) {
+    await visible.setTitle(render.title);
+    await (visible as { setImage: (url: string) => Promise<void> }).setImage(image);
+  }
 }
 
 async function repaintMenu(): Promise<void> {
