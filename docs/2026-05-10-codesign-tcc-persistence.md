@@ -103,14 +103,24 @@ The cert is now in your default keychain (`login.keychain-db`).
 ### 2. Verify the cert is visible to codesign
 
 ```bash
-security find-identity -v -p codesigning
+security find-identity -p codesigning
 # Should list:
-#   1) <40-char hex>  "ClaudeDeck Code Signing"
-#      ...
-#      1 valid identities found
+#   1) <40-char hex>  "ClaudeDeck Code Signing" (CSSMERR_TP_NOT_TRUSTED)
+#      1 identities found
 ```
 
-If the cert isn't listed, see Troubleshooting below.
+The `(CSSMERR_TP_NOT_TRUSTED)` is **expected and harmless** for a
+self-signed root. `codesign` happily uses untrusted identities to
+sign (it only refuses to verify someone else's signature against
+an untrusted chain). The cert will produce the cert-anchored DR
+we need.
+
+If you'd prefer to silence the warning, double-click the cert in
+Keychain Access → expand Trust → set Code Signing to "Always
+Trust" → close (login password prompt). Optional cosmetic step;
+the daemon works either way.
+
+If the cert isn't listed at all, see Troubleshooting below.
 
 ### 3. Re-run install
 

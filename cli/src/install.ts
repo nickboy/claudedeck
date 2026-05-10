@@ -49,10 +49,24 @@ export const SIGNING_CERT_NAME = "ClaudeDeck Code Signing";
  * Probe `security find-identity` for our cert. Returns the cert
  * common name when found (caller passes it to `codesign --sign`),
  * or `null` for the ad-hoc fallback.
+ *
+ * Note: we deliberately *do not* pass `-v` (valid-identities-only).
+ * Self-signed roots are marked `CSSMERR_TP_NOT_TRUSTED` by macOS
+ * unless the user explicitly toggles "Always Trust" for code
+ * signing in Keychain Access — but **codesign itself happily uses
+ * an untrusted identity to sign** (it produces a signature; only
+ * verification of someone else's signature requires trust). Asking
+ * the user to dig into Keychain Access trust settings for no
+ * functional gain would defeat the "3-minute one-time setup"
+ * pitch in `docs/2026-05-10-codesign-tcc-persistence.md`.
+ *
+ * `-p codesigning` is still needed to filter to certs with the
+ * Code Signing extended key usage so we don't accidentally pick up
+ * an unrelated cert that happens to share the name.
  */
 export async function findSigningCert(): Promise<string | null> {
   try {
-    const proc = Bun.spawn(["security", "find-identity", "-v", "-p", "codesigning"], {
+    const proc = Bun.spawn(["security", "find-identity", "-p", "codesigning"], {
       stdout: "pipe",
       stderr: "pipe",
     });
