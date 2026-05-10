@@ -51,9 +51,19 @@ press a session slot on the Stream Deck. macOS gates this through
 2. Click `+` and add `~/.local/bin/ClaudeDeckDaemon.app` (whole bundle).
 3. Toggle it **on**.
 
-You only need to do this **once**. The bundle's CFBundleIdentifier is
-stable across rebuilds, so future `make install` / `./install.sh`
-runs preserve the grant — no need to re-add every time.
+You only need to do this **once** *if* you've also created the
+self-signed code-signing cert (see below). Without the cert, ad-hoc
+codesign pins TCC's csreq to the binary's cdhash, which changes
+every rebuild — meaning the Accessibility grant resets each time
+you run `./install.sh`.
+
+**One-time fix (highly recommended):** create a self-signed
+code-signing cert named `ClaudeDeck Code Signing` in Keychain
+Access. Install detects it and uses it instead of ad-hoc, so the
+grant survives rebuilds. Full walkthrough:
+[`docs/2026-05-10-codesign-tcc-persistence.md`](docs/2026-05-10-codesign-tcc-persistence.md).
+Look for `signed-with: ClaudeDeck Code Signing` in the `./install.sh`
+output to confirm.
 
 If jump-to-tab silently fails (Ghostty foregrounds but the right tab
 doesn't activate), check `~/.claudedeck/daemon.log`:

@@ -59,7 +59,7 @@ import {
   resolvePendingTarget,
 } from "./actions/permission";
 import { renderPlaceholder } from "./actions/placeholder";
-import { cyclePlanMode, renderPlanUsage } from "./actions/planUsage";
+import { cyclePlanMode, renderPlanUsage, renderPlanUsageImage } from "./actions/planUsage";
 import {
   SessionSlotAction,
   renderSessionSlot,
@@ -176,15 +176,22 @@ class PermissionAlwaysAction extends PermissionAction {
 @action({ UUID: "com.nickboy.claudedeck.plan-usage" })
 class PlanUsageAction extends SingletonAction {
   override async onWillAppear(ev: WillAppearEvent): Promise<void> {
-    const { title } = renderPlanUsage(planMetrics, planMode, planError);
-    await ev.action.setTitle(title);
+    const render = renderPlanUsage(planMetrics, planMode, planError);
+    await ev.action.setTitle(render.title);
+    await (ev.action as { setImage: (url: string) => Promise<void> }).setImage(
+      renderPlanUsageImage(render),
+    );
   }
 
   override async onKeyDown(ev: KeyDownEvent): Promise<void> {
     const keys = planMetrics.map((m) => m.key);
     if (keys.length === 0) return;
     planMode = cyclePlanMode(keys, planMode);
-    await ev.action.setTitle(renderPlanUsage(planMetrics, planMode, planError).title);
+    const render = renderPlanUsage(planMetrics, planMode, planError);
+    await ev.action.setTitle(render.title);
+    await (ev.action as { setImage: (url: string) => Promise<void> }).setImage(
+      renderPlanUsageImage(render),
+    );
   }
 }
 
@@ -227,7 +234,7 @@ class WisprFlowAction extends SingletonAction {
 // ─── Arrow keys (row 2 cols 1, 3) ────────────────────────────────────
 
 abstract class ArrowKeyAction extends SingletonAction {
-  abstract readonly direction: "up" | "down";
+  abstract readonly direction: "up" | "down" | "enter";
 
   override async onWillAppear(ev: WillAppearEvent): Promise<void> {
     const { title } = renderArrowKey(bridge.state);
@@ -253,6 +260,11 @@ class ArrowUpAction extends ArrowKeyAction {
 @action({ UUID: "com.nickboy.claudedeck.arrow-down" })
 class ArrowDownAction extends ArrowKeyAction {
   readonly direction = "down" as const;
+}
+
+@action({ UUID: "com.nickboy.claudedeck.enter" })
+class EnterAction extends ArrowKeyAction {
+  readonly direction = "enter" as const;
 }
 
 // ─── Menu (key 15) ───────────────────────────────────────────────────
@@ -296,6 +308,7 @@ const planUsageAction = new PlanUsageAction();
 const wisprFlowAction = new WisprFlowAction();
 const arrowUpAction = new ArrowUpAction();
 const arrowDownAction = new ArrowDownAction();
+const enterAction = new EnterAction();
 const menuAction = new MenuAction();
 
 async function repaintPermissions(): Promise<void> {
@@ -331,8 +344,12 @@ async function repaintSlots(): Promise<void> {
 }
 
 async function repaintPlan(): Promise<void> {
-  const { title } = renderPlanUsage(planMetrics, planMode, planError);
-  for (const visible of planUsageAction.actions) await visible.setTitle(title);
+  const render = renderPlanUsage(planMetrics, planMode, planError);
+  const image = renderPlanUsageImage(render);
+  for (const visible of planUsageAction.actions) {
+    await visible.setTitle(render.title);
+    await (visible as { setImage: (url: string) => Promise<void> }).setImage(image);
+  }
 }
 
 async function repaintMenu(): Promise<void> {
@@ -509,6 +526,7 @@ streamDeck.actions.registerAction(planUsageAction);
 streamDeck.actions.registerAction(wisprFlowAction);
 streamDeck.actions.registerAction(arrowUpAction);
 streamDeck.actions.registerAction(arrowDownAction);
+streamDeck.actions.registerAction(enterAction);
 streamDeck.actions.registerAction(menuAction);
 
 // Profile ships in the .sdPlugin bundle as ClaudeDeck.streamDeckProfile

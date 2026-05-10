@@ -3,6 +3,7 @@ import { type ArrowDirection, runArrowKey } from "./arrowKeyTrigger";
 import { type JumpTarget, runJump } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
+import { StatuslineAutoPatcher } from "./statuslineAutoPatch";
 import type { ContextUsage, PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
 import { type TriggerAction, runTrigger as runWisprTrigger } from "./wisprFlowTrigger";
 
@@ -89,6 +90,15 @@ export interface ServerOptions {
    * app via osascript. Tests inject a stub.
    */
   triggerArrow?: (direction: ArrowDirection) => void;
+  /**
+   * Hook that auto-patches a project's `.claude/settings.local.json`
+   * to add our statusLine forwarder. Called on SessionStart so
+   * any project the user opens — even one we never saw at install
+   * time — gets context-% reporting on its 2nd-and-later sessions.
+   * Tests inject a stub patcher; production gets the default
+   * StatuslineAutoPatcher.
+   */
+  statuslineAutoPatcher?: StatuslineAutoPatcher;
 }
 
 export interface PtyHolderInfo {
@@ -132,6 +142,7 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
   const focusApp = opts.focusApp ?? runJump;
   const triggerWispr = opts.triggerWispr ?? ((action: TriggerAction) => runWisprTrigger(action));
   const triggerArrow = opts.triggerArrow ?? ((direction: ArrowDirection) => runArrowKey(direction));
+  const statuslineAutoPatcher = opts.statuslineAutoPatcher ?? new StatuslineAutoPatcher();
   const sockets = new Set<ServerWebSocket<WsData>>();
   // Per-session PTY-holder registry. Populated when a `claudedeck
   // claude` process sends `pty-holder:register` over its WS. Keyed by
@@ -270,6 +281,24 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
 
         const sid = typeof payload.session_id === "string" ? payload.session_id : "?";
         console.log(`hook ${event} session=${sid.slice(0, 8)} subs=${sockets.size}`);
+
+        // SessionStart is the canonical "new project might be here"
+        // signal. The payload carries `cwd`; auto-patch its
+        // settings.local.json if it doesn't already have our
+        // statusLine forwarder. The patcher dedupes via an in-memory
+        // Set so we don't re-read the file on every hook in a long
+        // session. Wrapped in try because a patch error must NEVER
+        // block hook delivery — that would break permission gating
+        // for the entire daemon.
+        if (event === "SessionStart") {
+          const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
+          try {
+            statuslineAutoPatcher.maybePatch(cwd);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.log(`statusline auto-patch failed for cwd=${cwd}: ${msg}`);
+          }
+        }
 
         // All hooks fire-and-forget. Previously PreToolUse was held
         // up to 590s so hookSpecificOutput could gate Claude — but
@@ -445,6 +474,11 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         if (cmd.type === "arrow:down") {
           console.log("ws-cmd arrow:down");
           triggerArrow("down");
+          return;
+        }
+        if (cmd.type === "arrow:enter") {
+          console.log("ws-cmd arrow:enter");
+          triggerArrow("enter");
           return;
         }
 

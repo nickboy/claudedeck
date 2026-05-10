@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ARROW_KEY_CODES, runArrowKey } from "./arrowKeyTrigger";
 
 describe("ARROW_KEY_CODES", () => {
-  test("matches HIToolbox kVK_* values for up/down/left/right", () => {
+  test("matches HIToolbox kVK_* values for up/down/left/right + return", () => {
     // Sourced from Carbon HIToolbox/Events.h. Compile-time constants
     // for production code; assert here so a typo in the table can't
     // ship undetected.
@@ -10,6 +10,10 @@ describe("ARROW_KEY_CODES", () => {
     expect(ARROW_KEY_CODES.down).toBe(125);
     expect(ARROW_KEY_CODES.left).toBe(123);
     expect(ARROW_KEY_CODES.right).toBe(124);
+    // kVK_Return — submits Claude Code prompts. Despite the "arrow"
+    // module name, this is the simplest place to put a synth-keystroke
+    // alongside the existing arrows.
+    expect(ARROW_KEY_CODES.enter).toBe(36);
   });
 });
 
@@ -49,6 +53,23 @@ describe("runArrowKey", () => {
     runArrowKey("down", { spawnImpl: fakeSpawn });
 
     expect(calls[0]?.args[1]).toContain("key code 125");
+  });
+
+  test("enter synthesizes `osascript -e ... key code 36`", () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const fakeSpawn = ((cmd: string, args: string[]) => {
+      calls.push({ cmd, args });
+      return {
+        stdout: { on: () => {} },
+        stderr: { on: () => {} },
+        on: () => {},
+        unref: () => {},
+      };
+    }) as unknown as typeof import("node:child_process").spawn;
+
+    runArrowKey("enter", { spawnImpl: fakeSpawn });
+
+    expect(calls[0]?.args[1]).toContain("key code 36");
   });
 
   test("does not throw when spawn itself throws synchronously", () => {
