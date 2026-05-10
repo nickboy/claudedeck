@@ -48,6 +48,14 @@ const baseOpts = (override: Partial<InstallOptions> = {}): InstallOptions => ({
   claudeSettingsPath: join(dir, "claude", "settings.local.json"),
   launchAgentsDir: join(dir, "LaunchAgents"),
   skipLaunchctl: true,
+  // Critical: keep the install's project-scan inside the test fixture
+  // so it can't accidentally write the fixture's tmp binDir path into
+  // the real claudedeck project's settings.local.json. The bug this
+  // guards against silently broke Nick's Claude Code status bar mid-
+  // session — settings was patched with `/var/folders/…/T/.../bin/
+  // claudedeck-statusline`, a path that vanished when the test
+  // fixture cleaned up.
+  cwd: dir,
   // Fake compiler so tests don't invoke bun build.
   compiler: async (_entry: string, outfile: string) => {
     await Bun.write(outfile, "#!/bin/sh\necho stub\n");

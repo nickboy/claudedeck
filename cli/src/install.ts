@@ -92,6 +92,19 @@ export interface InstallOptions {
   launchAgentsDir: string;
   skipLaunchctl: boolean;
   port?: number;
+  /**
+   * Working directory used as one of the project-scan roots for the
+   * statusLine auto-patch. Defaults to `process.cwd()` so production
+   * `./install.sh` patches the project the user invoked it from.
+   * Unit tests pass their fixture tmp dir to avoid the install
+   * accidentally writing test-fixture paths into the real claudedeck
+   * project's `.claude/settings.local.json` (which has bitten us once
+   * already — the test fixture's `binDir` is a `/var/folders/.../T/…`
+   * path that disappears after the test cleans up, but the patched
+   * settings file outlived it and silently broke the user's status
+   * bar).
+   */
+  cwd?: string;
   /** Injection: in production spawns `bun build --compile`, in tests writes a stub. */
   compiler?: Compiler;
   /**
@@ -334,7 +347,8 @@ file = "${opts.claudedeckDir}/daemon.log"
   // forward context to the daemon — otherwise only sessions running
   // outside any patched-project directory pick up the user-level
   // statusLine entry.
-  const projectsResult = installStatusLineForProjects(statuslineDest, [process.cwd()], (m) =>
+  const installCwd = opts.cwd ?? process.cwd();
+  const projectsResult = installStatusLineForProjects(statuslineDest, [installCwd], (m) =>
     io.stdout(`${m}\n`),
   );
   io.stdout(
