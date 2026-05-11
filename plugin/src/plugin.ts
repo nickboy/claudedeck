@@ -59,6 +59,7 @@ import {
   resolvePendingTarget,
 } from "./actions/permission";
 import { renderPlaceholder } from "./actions/placeholder";
+import { PlanAutoCycle } from "./actions/planAutoCycle";
 import { cyclePlanMode, renderPlanUsage, renderPlanUsageImage } from "./actions/planUsage";
 import {
   SessionSlotAction,
@@ -192,6 +193,9 @@ class PlanUsageAction extends SingletonAction {
     await (ev.action as { setImage: (url: string) => Promise<void> }).setImage(
       renderPlanUsageImage(render),
     );
+    // Reset the auto-cycle timer so the user gets a full window with
+    // their chosen metric before the next auto-flip.
+    planAutoCycle.restart();
   }
 }
 
@@ -305,6 +309,19 @@ const permissionActions = [
   new PermissionAlwaysAction(),
 ];
 const planUsageAction = new PlanUsageAction();
+// Auto-cycles planMode every few seconds so the user can passively
+// see both 5h and 7d allowances without pressing the key. Manual press
+// in PlanUsageAction.onKeyDown still cycles immediately AND calls
+// restart() so the user keeps their chosen metric for a full window.
+const planAutoCycle = new PlanAutoCycle({
+  advance: () => {
+    const keys = planMetrics.map((m) => m.key);
+    if (keys.length === 0) return;
+    planMode = cyclePlanMode(keys, planMode);
+    void repaintPlan();
+  },
+  metricCount: () => planMetrics.length,
+});
 const wisprFlowAction = new WisprFlowAction();
 const arrowUpAction = new ArrowUpAction();
 const arrowDownAction = new ArrowDownAction();
@@ -533,6 +550,11 @@ streamDeck.actions.registerAction(menuAction);
 // and is imported on plugin install (declared in manifest.json's
 // Profiles array). Users select it from the profile dropdown when
 // they want it — no auto-switch, so a custom layout is respected.
+
+// Start auto-cycling between 5h / 7d (and any future buckets) on the
+// Plan Usage key. Self-suppresses when fewer than 2 metrics are known
+// — the cycle only fires when there's actually something to flip to.
+planAutoCycle.start();
 
 bridge.start();
 await streamDeck.connect();
