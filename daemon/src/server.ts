@@ -325,16 +325,23 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
         }
         // Plan-usage push channel: same payload also carries
         // `rate_limits.{five_hour,seven_day}` once Claude Code v1.2.80+
-        // ships them. Broadcast on the same `plan:update` event the
-        // poller uses so the plugin renders identically regardless of
-        // source. Independent of the context-usage parse above —
-        // either may be present without the other.
-        const planSnapshot = parseRateLimitsFromStatusline(payload, Date.now());
-        if (planSnapshot) {
-          store.recordStatuslineRateLimits(planSnapshot);
-          const summary = planSnapshot.metrics.map((m) => `${m.key}=${m.percentUsed}%`).join(" ");
-          console.log(`POST /context sid=${sid.slice(0, 8)} statusline-rate-limits ${summary}`);
-          broadcast({ type: "plan:update", snapshot: planSnapshot });
+        // ships them. Each Claude session caches its own snapshot at
+        // session start (NOT a fresh read per turn), so different
+        // sessions report different values for the same account-level
+        // allowances. Aggregate across sessions before broadcasting —
+        // see stateStore.getAggregatedPlanSnapshot() for the math.
+        const incoming = parseRateLimitsFromStatusline(payload, Date.now());
+        if (incoming) {
+          store.recordStatuslineRateLimits(sid, incoming);
+          const raw = incoming.metrics.map((m) => `${m.key}=${m.percentUsed}%`).join(" ");
+          const aggregated = store.getAggregatedPlanSnapshot();
+          if (aggregated) {
+            const agg = aggregated.metrics.map((m) => `${m.key}=${m.percentUsed}%`).join(" ");
+            console.log(
+              `POST /context sid=${sid.slice(0, 8)} statusline-rate-limits ${raw} → broadcast ${agg}`,
+            );
+            broadcast({ type: "plan:update", snapshot: aggregated });
+          }
         }
         return new Response(null, { status: 204 });
       }

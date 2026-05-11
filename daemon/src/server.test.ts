@@ -726,7 +726,7 @@ describe("daemon HTTP server — /context/:sid statusline → plan:update broadc
 
     // Side effect: stateStore captures it for the poller's freshness gate.
     expect(store.getLastStatuslineRateLimitsAt()).toBeGreaterThan(0);
-    expect(store.getLatestPlanSnapshot()?.metrics.length).toBe(2);
+    expect(store.getAggregatedPlanSnapshot()?.metrics.length).toBe(2);
     ws.close();
   });
 
@@ -765,6 +765,53 @@ describe("daemon HTTP server — /context/:sid statusline → plan:update broadc
     );
     expect(planUpdates.length).toBe(0);
     expect(store.getLastStatuslineRateLimitsAt()).toBe(0);
+    ws.close();
+  });
+
+  test("aggregates across sessions — broadcasts MAX percentUsed across all known sessions", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    const received: {
+      type: string;
+      snapshot?: { metrics: { key: string; percentUsed: number }[] };
+    }[] = [];
+    ws.addEventListener("message", (e) => received.push(JSON.parse(String(e.data))));
+
+    // Session A pushes a 12% snapshot (stale cache from session start)
+    await fetch(`${base}/context/sess-A`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rate_limits: { five_hour: { used_percentage: 12, resets_at: 1_746_920_100 } },
+      }),
+    });
+    // Session B pushes 44% (newer cache)
+    await fetch(`${base}/context/sess-B`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rate_limits: { five_hour: { used_percentage: 44, resets_at: 1_746_920_100 } },
+      }),
+    });
+    // Session C pushes 74% (newest cache — truest current value)
+    await fetch(`${base}/context/sess-C`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rate_limits: { five_hour: { used_percentage: 74, resets_at: 1_746_920_100 } },
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    const planUpdates = received.filter((m) => m.type === "plan:update");
+    expect(planUpdates.length).toBe(3); // one per push
+    // Each broadcast contains the AGGREGATED view at the time of the push.
+    expect(planUpdates[0]?.snapshot?.metrics[0]?.percentUsed).toBe(12); // only A known
+    expect(planUpdates[1]?.snapshot?.metrics[0]?.percentUsed).toBe(44); // A+B → max(12,44)
+    expect(planUpdates[2]?.snapshot?.metrics[0]?.percentUsed).toBe(74); // A+B+C → max(12,44,74)
     ws.close();
   });
 });

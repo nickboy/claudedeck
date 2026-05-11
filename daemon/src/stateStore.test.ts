@@ -166,22 +166,20 @@ describe("StateStore.recordStatuslineRateLimits", () => {
   test("returns 0 from getLastStatuslineRateLimitsAt before any snapshot recorded", () => {
     const store = makeStore();
     expect(store.getLastStatuslineRateLimitsAt()).toBe(0);
-    expect(store.getLatestPlanSnapshot()).toBeNull();
+    expect(store.getAggregatedPlanSnapshot()).toBeNull();
   });
 
-  test("records snapshot and stamps timestamp from the injected clock", () => {
+  test("records snapshot per session and stamps timestamp from the injected clock", () => {
     let t = 1_000;
     const store = new StateStore({ now: () => t });
-    store.recordStatuslineRateLimits({
+    store.recordStatuslineRateLimits("s1", {
       metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 30, resetAt: null }],
       fetchedAt: 999,
     });
     expect(store.getLastStatuslineRateLimitsAt()).toBe(1_000);
-    expect(store.getLatestPlanSnapshot()?.metrics.length).toBe(1);
 
-    // Subsequent record at later clock value updates monotonically.
     t = 5_000;
-    store.recordStatuslineRateLimits({
+    store.recordStatuslineRateLimits("s2", {
       metrics: [
         { key: "fiveHour", label: "5h session", percentUsed: 55, resetAt: null },
         { key: "sevenDay", label: "7d all models", percentUsed: 12, resetAt: null },
@@ -189,18 +187,151 @@ describe("StateStore.recordStatuslineRateLimits", () => {
       fetchedAt: 4999,
     });
     expect(store.getLastStatuslineRateLimitsAt()).toBe(5_000);
-    expect(store.getLatestPlanSnapshot()?.metrics.length).toBe(2);
-    expect(store.getLatestPlanSnapshot()?.metrics[0]?.percentUsed).toBe(55);
   });
 
   test("does not emit session events (broadcast is the server's responsibility)", () => {
     const store = makeStore();
     const listener = mock();
     store.on("event", listener);
-    store.recordStatuslineRateLimits({
+    store.recordStatuslineRateLimits("s1", {
       metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 30, resetAt: null }],
       fetchedAt: 0,
     });
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe("StateStore.getAggregatedPlanSnapshot", () => {
+  test("returns null when no session has ever pushed", () => {
+    const store = makeStore();
+    expect(store.getAggregatedPlanSnapshot()).toBeNull();
+  });
+
+  test("single session passthrough — aggregator returns its metrics unchanged", () => {
+    const store = new StateStore({ now: () => 7000 });
+    store.recordStatuslineRateLimits("s1", {
+      metrics: [
+        { key: "fiveHour", label: "5h session", percentUsed: 44, resetAt: 1_746_920_100_000 },
+      ],
+      fetchedAt: 0,
+    });
+    const agg = store.getAggregatedPlanSnapshot();
+    expect(agg?.metrics.length).toBe(1);
+    expect(agg?.metrics[0]?.percentUsed).toBe(44);
+    expect(agg?.metrics[0]?.resetAt).toBe(1_746_920_100_000);
+    expect(agg?.fetchedAt).toBe(7000);
+  });
+
+  test("two sessions same window — picks MAX percentUsed per bucket", () => {
+    const store = makeStore();
+    const reset = 1_746_920_100_000;
+    // s1 (started earlier) sees 12% of the 5h window
+    store.recordStatuslineRateLimits("s1", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 12, resetAt: reset }],
+      fetchedAt: 0,
+    });
+    // s2 (started later, after more usage) sees 44%
+    store.recordStatuslineRateLimits("s2", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 44, resetAt: reset }],
+      fetchedAt: 0,
+    });
+    // s3 (started latest) sees 74% — the truest current value
+    store.recordStatuslineRateLimits("s3", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 74, resetAt: reset }],
+      fetchedAt: 0,
+    });
+    const agg = store.getAggregatedPlanSnapshot();
+    expect(agg?.metrics[0]?.percentUsed).toBe(74);
+  });
+
+  test("sessions in different windows — older window's data is dropped", () => {
+    const store = makeStore();
+    const oldWindowReset = 1_746_920_100_000;
+    const newWindowReset = oldWindowReset + 5 * 60 * 60 * 1000;
+    // Old session from previous window (its window has elapsed)
+    store.recordStatuslineRateLimits("s-old", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 99, resetAt: oldWindowReset }],
+      fetchedAt: 0,
+    });
+    // New session in the current window
+    store.recordStatuslineRateLimits("s-new", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 8, resetAt: newWindowReset }],
+      fetchedAt: 0,
+    });
+    const agg = store.getAggregatedPlanSnapshot();
+    // Old window's 99% must be ignored even though it's higher.
+    expect(agg?.metrics[0]?.percentUsed).toBe(8);
+    expect(agg?.metrics[0]?.resetAt).toBe(newWindowReset);
+  });
+
+  test("aggregates per bucket independently (5h and 7d use different windows)", () => {
+    const store = makeStore();
+    store.recordStatuslineRateLimits("s1", {
+      metrics: [
+        { key: "fiveHour", label: "5h session", percentUsed: 44, resetAt: 100 },
+        { key: "sevenDay", label: "7d all models", percentUsed: 5, resetAt: 2000 },
+      ],
+      fetchedAt: 0,
+    });
+    store.recordStatuslineRateLimits("s2", {
+      metrics: [
+        { key: "fiveHour", label: "5h session", percentUsed: 74, resetAt: 100 }, // same 5h
+        { key: "sevenDay", label: "7d all models", percentUsed: 15, resetAt: 2000 }, // same 7d
+      ],
+      fetchedAt: 0,
+    });
+    const agg = store.getAggregatedPlanSnapshot();
+    const fiveH = agg?.metrics.find((m) => m.key === "fiveHour");
+    const sevenD = agg?.metrics.find((m) => m.key === "sevenDay");
+    expect(fiveH?.percentUsed).toBe(74);
+    expect(sevenD?.percentUsed).toBe(15);
+  });
+
+  test("null resetAt sessions are still aggregated when no other has a real timestamp", () => {
+    // Edge case: rate_limits without resets_at (unlikely from real Claude Code
+    // but the parser allows it). Falls back to plain max within the "null window."
+    const store = makeStore();
+    store.recordStatuslineRateLimits("s1", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 30, resetAt: null }],
+      fetchedAt: 0,
+    });
+    store.recordStatuslineRateLimits("s2", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 55, resetAt: null }],
+      fetchedAt: 0,
+    });
+    expect(store.getAggregatedPlanSnapshot()?.metrics[0]?.percentUsed).toBe(55);
+  });
+
+  test("session with real resetAt wins over session with null resetAt for the same key", () => {
+    const store = makeStore();
+    store.recordStatuslineRateLimits("s-null", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 99, resetAt: null }],
+      fetchedAt: 0,
+    });
+    store.recordStatuslineRateLimits("s-dated", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 12, resetAt: 5000 }],
+      fetchedAt: 0,
+    });
+    // The dated session represents the current window, even with lower %.
+    const agg = store.getAggregatedPlanSnapshot();
+    expect(agg?.metrics[0]?.percentUsed).toBe(12);
+    expect(agg?.metrics[0]?.resetAt).toBe(5000);
+  });
+
+  test("subsequent push from same session id overwrites prior snapshot", () => {
+    const store = makeStore();
+    const reset = 1000;
+    store.recordStatuslineRateLimits("s1", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 80, resetAt: reset }],
+      fetchedAt: 0,
+    });
+    // Same session, NEW window (resets_at advanced)
+    store.recordStatuslineRateLimits("s1", {
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 3, resetAt: reset + 10_000 }],
+      fetchedAt: 0,
+    });
+    const agg = store.getAggregatedPlanSnapshot();
+    expect(agg?.metrics[0]?.percentUsed).toBe(3);
+    expect(agg?.metrics[0]?.resetAt).toBe(reset + 10_000);
   });
 });
