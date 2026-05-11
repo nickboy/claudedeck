@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { patchProjectSettingsAt } from "../../hooks/install";
+import { installStatusLineForProjects, patchProjectSettingsAt } from "../../hooks/install";
 
 /**
  * Path to the installed statusline forwarder script. The CLI install
@@ -77,5 +77,58 @@ export class StatuslineAutoPatcher {
       console.log(`statusline skip: ${cwd} has a custom statusLine (left untouched)`);
     }
     return result;
+  }
+}
+
+/**
+ * Daemon startup-time scan that re-runs the installer's project-roots
+ * patcher to repair any project whose `statusLine.command` got stale
+ * (e.g. a previous install test leaked a tmpdir path into real
+ * settings files, or a manual install moved the script and the old
+ * entries weren't refreshed).
+ *
+ * Idempotent: projects whose `statusLine.command` already equals the
+ * canonical script path are skipped without writing. Projects with a
+ * non-claudedeck statusLine are also left alone. Only projects
+ * containing a stale `*claudedeck-statusline*` path get rewritten.
+ *
+ * Errors are swallowed (logged, not thrown) so a flaky filesystem
+ * can't take down daemon startup.
+ */
+export interface SelfHealOptions {
+  /** Canonical statusline path. Defaults to `~/.local/bin/claudedeck-statusline`. */
+  scriptPath?: string;
+  /**
+   * Injection: defaults to `installStatusLineForProjects`. Tests pass
+   * a fake to avoid touching the filesystem.
+   */
+  installer?: (
+    scriptPath: string,
+    extras: readonly string[],
+    log: (m: string) => void,
+  ) => { patched: number; skipped: number };
+  /** Sink for log lines. Defaults to `console.log`. */
+  log?: (m: string) => void;
+}
+
+export function selfHealStatuslines(opts: SelfHealOptions = {}): {
+  patched: number;
+  skipped: number;
+} {
+  const scriptPath = opts.scriptPath ?? defaultScriptPath();
+  const installer = opts.installer ?? installStatusLineForProjects;
+  const log = opts.log ?? ((m: string) => console.log(m));
+  try {
+    const result = installer(scriptPath, [], log);
+    if (result.patched > 0) {
+      log(
+        `statusline self-heal: patched=${result.patched} skipped=${result.skipped} — stale statusLine paths repaired`,
+      );
+    }
+    return result;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    log(`statusline self-heal failed: ${msg}`);
+    return { patched: 0, skipped: 0 };
   }
 }

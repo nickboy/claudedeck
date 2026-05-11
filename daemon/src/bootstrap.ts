@@ -3,6 +3,7 @@ import { loadConfig } from "./config";
 import { PlanUsagePoller } from "./planUsagePoller";
 import { type DaemonServer, startServer } from "./server";
 import { StateStore } from "./stateStore";
+import { type SelfHealOptions, selfHealStatuslines } from "./statuslineAutoPatch";
 import type { PlanUsageSnapshot } from "./types";
 
 export interface BootstrapOptions {
@@ -24,6 +25,12 @@ export interface BootstrapOptions {
     /** Override the interval (defaults to `config.plan.pollIntervalMs`). */
     intervalMs?: number;
   };
+  /**
+   * Statusline self-heal scan that runs once at startup. Default
+   * enabled; tests pass `{ enable: false }` to skip the real-filesystem
+   * scan, or `{ installer: fakeFn }` to inject a stub.
+   */
+  statuslineHeal?: { enable?: boolean } & SelfHealOptions;
 }
 
 export interface RunningDaemon {
@@ -43,6 +50,15 @@ export async function bootstrap(opts: BootstrapOptions): Promise<RunningDaemon> 
     store,
     version: opts.version,
   });
+
+  const healEnabled = opts.statuslineHeal?.enable ?? true;
+  if (healEnabled) {
+    selfHealStatuslines({
+      scriptPath: opts.statuslineHeal?.scriptPath,
+      installer: opts.statuslineHeal?.installer,
+      log: opts.statuslineHeal?.log,
+    });
+  }
 
   const planEnabled = opts.plan?.enable ?? config.plan.enabled;
   let planPoller: PlanUsagePoller | undefined;

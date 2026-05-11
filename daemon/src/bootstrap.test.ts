@@ -31,6 +31,7 @@ http_port = 9127
       version: "t1",
       port: 0,
       plan: { enable: false },
+      statuslineHeal: { enable: false },
     });
     expect(running.port).toBeGreaterThan(0);
 
@@ -50,6 +51,7 @@ http_port = 9127
       version: "t2",
       port: 0,
       plan: { enable: false },
+      statuslineHeal: { enable: false },
     });
     await fetch(`http://127.0.0.1:${running.port}/hooks/SessionStart`, {
       method: "POST",
@@ -67,6 +69,7 @@ http_port = 9127
       configPath: join(dir, "no-such-file.toml"),
       port: 0, // override to avoid binding to 9127 in tests
       plan: { enable: false },
+      statuslineHeal: { enable: false },
     });
     expect(running.port).toBeGreaterThan(0);
     await running.shutdown();
@@ -77,6 +80,7 @@ http_port = 9127
       configPath: join(dir, "missing.toml"),
       port: 0,
       plan: { enable: false },
+      statuslineHeal: { enable: false },
     });
     await running.shutdown();
     await running.shutdown();
@@ -89,6 +93,7 @@ http_port = 9127
       configPath: join(dir, "missing.toml"),
       port: 0,
       plan: { enable: false },
+      statuslineHeal: { enable: false },
     });
     expect(running.planPoller).toBeUndefined();
     await running.shutdown();
@@ -117,6 +122,7 @@ http_port = 9127
           fetchedAt: 111,
         }),
       },
+      statuslineHeal: { enable: false },
     });
 
     try {
@@ -148,6 +154,7 @@ http_port = 9127
         intervalMs: 25,
         fetcher: async () => ({ error: "bad things" }),
       },
+      statuslineHeal: { enable: false },
     });
     try {
       const ws = new WebSocket(`ws://127.0.0.1:${running.port}/ws`);
@@ -167,5 +174,41 @@ http_port = 9127
     } finally {
       await running.shutdown();
     }
+  });
+
+  test("statuslineHeal runs by default and calls the injected installer", async () => {
+    const installerCalls: Array<{ scriptPath: string }> = [];
+    const running = await bootstrap({
+      configPath: join(dir, "missing.toml"),
+      port: 0,
+      plan: { enable: false },
+      statuslineHeal: {
+        scriptPath: "/test/claudedeck-statusline",
+        installer: (scriptPath) => {
+          installerCalls.push({ scriptPath });
+          return { patched: 0, skipped: 0 };
+        },
+      },
+    });
+    expect(installerCalls).toEqual([{ scriptPath: "/test/claudedeck-statusline" }]);
+    await running.shutdown();
+  });
+
+  test("statuslineHeal.enable=false skips the scan entirely", async () => {
+    let invoked = false;
+    const running = await bootstrap({
+      configPath: join(dir, "missing.toml"),
+      port: 0,
+      plan: { enable: false },
+      statuslineHeal: {
+        enable: false,
+        installer: () => {
+          invoked = true;
+          return { patched: 0, skipped: 0 };
+        },
+      },
+    });
+    expect(invoked).toBe(false);
+    await running.shutdown();
   });
 });
