@@ -122,8 +122,8 @@ Author is set **locally**, not globally. Do not touch `--global` config.
 - Name: `Tzu-Hua(Nick) Liu`
 - Email: `nickboy@users.noreply.github.com`
 
-If `git config user.email` ever shows `tliu468@gatech.edu` (school
-account), re-set it:
+If `git config user.email` ever drifts (e.g. picks up a different
+account from `--global`), re-set it:
 
 ```bash
 git config user.name "Tzu-Hua(Nick) Liu"
@@ -154,8 +154,6 @@ it live in `docs/ci.md`.
   re-enable triggers. **Read this before adding anything that sounds
   like it was "missing" from v1 — it may have been skipped on purpose.**
 - `NOTICE.md` — third-party attribution (AgentDeck borrow target).
-- Upstream plan (Phases 0–7, the full project):
-  `~/Library/Application Support/Claude/local-agent-mode-sessions/d89f8624-7abc-40d0-bc77-331e1a24fe9e/139dc1af-a876-49bc-8e16-1ff36131d9e5/local_63b3f7fc-41b8-46f1-9434-d174bbb3f112/outputs/claudedeck-plan.md`.
 
 ## Upstream-plan corrections (verified, do not re-derive)
 

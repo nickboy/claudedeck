@@ -173,10 +173,10 @@ OSC 2 title-tagging is **not the path**. Investigation found:
 ```
 tty:/dev/ttys001
 id:B92D49D9-1735-4A22-9CDD-752DCB6B4ED9     ← Ghostty surface UUID
-name:nickboy@MacBookPro:~/...                ← (clobbered title)
+name:user@host:~/...                         ← (clobbered title)
 class:terminal
 pid:1093                                     ← controlling shell PID
-working directory:/Users/nickboy/...
+working directory:~/...
 ```
 
 That `pid` is exactly what we need. **Match by process tree, not by
@@ -197,7 +197,7 @@ In `cli/src/ptyRunner.cjs` startup:
    {
      "pid": 56789,
      "shellPid": 1093,
-     "cwd": "/Users/nickboy/workspace/claudedeck",
+     "cwd": "~/workspace/claudedeck",
      "claudeSessionId": "abc..."
    }
    ```
