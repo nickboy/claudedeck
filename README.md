@@ -12,6 +12,8 @@
 > Code sessions, relaying permission prompts to physical keys, and
 > showing Claude Max plan usage. **macOS + Ghostty only**.
 
+![ClaudeDeck on a Stream Deck MK.2 — top row: three live Claude Code sessions with context-window donuts plus two empty slots; middle row: YES / NO / ALWAYS permission keys, Wispr Flow voice trigger, Plan Usage in HTTP 429 error state; bottom row: page-prev, arrow up, ENTER, arrow down, page-next.](docs/images/stream-deck-layout.png)
+
 ## Highlights
 
 - 🖥️ **Per-session slot** — live state (idle / thinking / tool use /
