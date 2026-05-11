@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { StatuslineAutoPatcher } from "./statuslineAutoPatch";
+import { StatuslineAutoPatcher, selfHealStatuslines } from "./statuslineAutoPatch";
 
 describe("StatuslineAutoPatcher", () => {
   test("calls the injected patcher with the cwd and configured script path", () => {
@@ -87,5 +87,64 @@ describe("StatuslineAutoPatcher", () => {
     patcher.maybePatch("/p1");
     patcher.maybePatch("/p1"); // should NOT re-read filesystem
     expect(calls).toBe(1);
+  });
+});
+
+describe("selfHealStatuslines", () => {
+  test("invokes the injected installer with the configured script path", () => {
+    const calls: Array<{ scriptPath: string; extras: readonly string[] }> = [];
+    const result = selfHealStatuslines({
+      scriptPath: "/test/claudedeck-statusline",
+      installer: (scriptPath, extras) => {
+        calls.push({ scriptPath, extras });
+        return { patched: 0, skipped: 0 };
+      },
+    });
+    expect(calls).toEqual([{ scriptPath: "/test/claudedeck-statusline", extras: [] }]);
+    expect(result).toEqual({ patched: 0, skipped: 0 });
+  });
+
+  test("forwards the installer result through to the caller", () => {
+    const result = selfHealStatuslines({
+      scriptPath: "/x",
+      installer: () => ({ patched: 3, skipped: 1 }),
+    });
+    expect(result).toEqual({ patched: 3, skipped: 1 });
+  });
+
+  test("logs a summary line when at least one project was patched", () => {
+    const lines: string[] = [];
+    selfHealStatuslines({
+      scriptPath: "/x",
+      installer: () => ({ patched: 2, skipped: 1 }),
+      log: (m) => lines.push(m),
+    });
+    expect(lines.some((l) => l.includes("statusline self-heal") && l.includes("patched=2"))).toBe(
+      true,
+    );
+  });
+
+  test("silent when no projects needed patching", () => {
+    const lines: string[] = [];
+    selfHealStatuslines({
+      scriptPath: "/x",
+      installer: () => ({ patched: 0, skipped: 0 }),
+      log: (m) => lines.push(m),
+    });
+    expect(lines).toEqual([]);
+  });
+
+  test("installer throw is caught + logged, doesn't crash the daemon", () => {
+    const errs: string[] = [];
+    const result = selfHealStatuslines({
+      scriptPath: "/x",
+      installer: () => {
+        throw new Error("disk on fire");
+      },
+      log: (m) => errs.push(m),
+    });
+    expect(result).toEqual({ patched: 0, skipped: 0 });
+    expect(errs.some((l) => l.includes("statusline self-heal failed"))).toBe(true);
+    expect(errs.some((l) => l.includes("disk on fire"))).toBe(true);
   });
 });
