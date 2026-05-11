@@ -314,3 +314,113 @@ describe("PlanUsagePoller exponential backoff", () => {
     expect(timers.intervals).toEqual([60_000]);
   });
 });
+
+describe("PlanUsagePoller statusline freshness gate", () => {
+  test("skips fetch when statusline snapshot is younger than the 10-min window", async () => {
+    const timers = makeFakeTimers();
+    let fetchCalls = 0;
+    const nowMs = 1_000_000;
+    const poller = new PlanUsagePoller({
+      fetcher: async () => {
+        fetchCalls += 1;
+        return sampleSnapshot;
+      },
+      intervalMs: 60_000,
+      clock: () => nowMs,
+      setIntervalImpl: timers.setIntervalImpl,
+      clearIntervalImpl: timers.clearIntervalImpl,
+      // Statusline arrived 5 minutes ago — well within the 10-min freshness window.
+      getLastStatuslineAt: () => nowMs - 5 * 60_000,
+    });
+    poller.start();
+    await new Promise((r) => setTimeout(r, 0));
+    // First (immediate) tick must short-circuit.
+    expect(fetchCalls).toBe(0);
+    // Scheduled tick still short-circuits while the gate is fresh.
+    await timers.tick();
+    expect(fetchCalls).toBe(0);
+  });
+
+  test("falls through to fetch when statusline is older than 10 min", async () => {
+    const timers = makeFakeTimers();
+    let fetchCalls = 0;
+    const nowMs = 1_000_000;
+    const poller = new PlanUsagePoller({
+      fetcher: async () => {
+        fetchCalls += 1;
+        return sampleSnapshot;
+      },
+      intervalMs: 60_000,
+      clock: () => nowMs,
+      setIntervalImpl: timers.setIntervalImpl,
+      clearIntervalImpl: timers.clearIntervalImpl,
+      // Stale statusline (11 min old) → poller should resume.
+      getLastStatuslineAt: () => nowMs - 11 * 60_000,
+    });
+    poller.start();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchCalls).toBe(1);
+  });
+
+  test("gate is disabled (always fetches) when getter returns 0", async () => {
+    const timers = makeFakeTimers();
+    let fetchCalls = 0;
+    const poller = new PlanUsagePoller({
+      fetcher: async () => {
+        fetchCalls += 1;
+        return sampleSnapshot;
+      },
+      intervalMs: 60_000,
+      clock: () => 1_000_000,
+      setIntervalImpl: timers.setIntervalImpl,
+      clearIntervalImpl: timers.clearIntervalImpl,
+      getLastStatuslineAt: () => 0,
+    });
+    poller.start();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchCalls).toBe(1);
+  });
+
+  test("gate is disabled by default (no option provided) — legacy behaviour", async () => {
+    const timers = makeFakeTimers();
+    let fetchCalls = 0;
+    const poller = new PlanUsagePoller({
+      fetcher: async () => {
+        fetchCalls += 1;
+        return sampleSnapshot;
+      },
+      intervalMs: 60_000,
+      clock: () => 1_000_000,
+      setIntervalImpl: timers.setIntervalImpl,
+      clearIntervalImpl: timers.clearIntervalImpl,
+      // No getLastStatuslineAt — defaults to () => 0
+    });
+    poller.start();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchCalls).toBe(1);
+  });
+
+  test("transition from fresh → stale flips fetching back on", async () => {
+    const timers = makeFakeTimers();
+    let fetchCalls = 0;
+    let lastStatusline = 1_000_000 - 60_000; // 1 min ago, fresh
+    const poller = new PlanUsagePoller({
+      fetcher: async () => {
+        fetchCalls += 1;
+        return sampleSnapshot;
+      },
+      intervalMs: 60_000,
+      clock: () => 1_000_000,
+      setIntervalImpl: timers.setIntervalImpl,
+      clearIntervalImpl: timers.clearIntervalImpl,
+      getLastStatuslineAt: () => lastStatusline,
+    });
+    poller.start();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchCalls).toBe(0); // skipped (fresh)
+    // Simulate Claude session going idle: statusline pushes stop, age grows past 10 min.
+    lastStatusline = 1_000_000 - 11 * 60_000;
+    await timers.tick();
+    expect(fetchCalls).toBe(1); // resumed
+  });
+});

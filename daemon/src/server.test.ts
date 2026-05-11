@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { type DaemonServer, type JumpTarget, startServer } from "./server";
+import {
+  type DaemonServer,
+  type JumpTarget,
+  parseRateLimitsFromStatusline,
+  startServer,
+} from "./server";
 import { StateStore } from "./stateStore";
 
 let store: StateStore;
@@ -607,6 +612,159 @@ describe("daemon HTTP server — link-session auto-registers missing sessions", 
     ws.send(JSON.stringify({ type: "pty-holder:link-session", sessionId: "spoofed" }));
     await new Promise((r) => setTimeout(r, 50));
     expect(store.get("spoofed")).toBeUndefined();
+    ws.close();
+  });
+});
+
+describe("parseRateLimitsFromStatusline", () => {
+  test("returns null when payload has no rate_limits field", () => {
+    expect(parseRateLimitsFromStatusline({}, 1000)).toBeNull();
+    expect(parseRateLimitsFromStatusline({ context_window: {} }, 1000)).toBeNull();
+  });
+
+  test("returns null when rate_limits is not an object", () => {
+    expect(parseRateLimitsFromStatusline({ rate_limits: "no" }, 1000)).toBeNull();
+    expect(parseRateLimitsFromStatusline({ rate_limits: null }, 1000)).toBeNull();
+  });
+
+  test("returns null when rate_limits is empty (no parseable buckets)", () => {
+    expect(parseRateLimitsFromStatusline({ rate_limits: {} }, 1000)).toBeNull();
+  });
+
+  test("returns null when buckets exist but have no used_percentage", () => {
+    expect(
+      parseRateLimitsFromStatusline({ rate_limits: { five_hour: { resets_at: 123 } } }, 1000),
+    ).toBeNull();
+  });
+
+  test("builds 5h metric from five_hour bucket; preserves Unix ms reset time", () => {
+    const snap = parseRateLimitsFromStatusline(
+      {
+        rate_limits: { five_hour: { used_percentage: 42, resets_at: 1746920100 } },
+      },
+      9999,
+    );
+    expect(snap).not.toBeNull();
+    if (!snap) return;
+    expect(snap.fetchedAt).toBe(9999);
+    expect(snap.metrics).toEqual([
+      { key: "fiveHour", label: "5h session", percentUsed: 42, resetAt: 1_746_920_100_000 },
+    ]);
+  });
+
+  test("builds 7d metric from seven_day bucket alongside 5h", () => {
+    const snap = parseRateLimitsFromStatusline(
+      {
+        rate_limits: {
+          five_hour: { used_percentage: 10, resets_at: 100 },
+          seven_day: { used_percentage: 65.7, resets_at: 999 },
+        },
+      },
+      0,
+    );
+    expect(snap?.metrics.length).toBe(2);
+    expect(snap?.metrics[0]?.key).toBe("fiveHour");
+    expect(snap?.metrics[1]?.key).toBe("sevenDay");
+    // 65.7 rounded → 66
+    expect(snap?.metrics[1]?.percentUsed).toBe(66);
+    expect(snap?.metrics[1]?.resetAt).toBe(999_000);
+  });
+
+  test("clamps used_percentage to 0-100 range", () => {
+    const snap = parseRateLimitsFromStatusline(
+      { rate_limits: { five_hour: { used_percentage: 150 } } },
+      0,
+    );
+    expect(snap?.metrics[0]?.percentUsed).toBe(100);
+    const negSnap = parseRateLimitsFromStatusline(
+      { rate_limits: { five_hour: { used_percentage: -10 } } },
+      0,
+    );
+    expect(negSnap?.metrics[0]?.percentUsed).toBe(0);
+  });
+
+  test("resetAt is null when resets_at missing or not a number", () => {
+    const snap = parseRateLimitsFromStatusline(
+      { rate_limits: { five_hour: { used_percentage: 5 } } },
+      0,
+    );
+    expect(snap?.metrics[0]?.resetAt).toBeNull();
+  });
+});
+
+describe("daemon HTTP server — /context/:sid statusline → plan:update broadcast", () => {
+  test("posting statusline payload with rate_limits broadcasts plan:update on WS", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    const received: unknown[] = [];
+    ws.addEventListener("message", (e) => received.push(JSON.parse(String(e.data))));
+
+    await fetch(`${base}/context/sess-abc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rate_limits: {
+          five_hour: { used_percentage: 51, resets_at: 1746920100 },
+          seven_day: { used_percentage: 25, resets_at: 1747526400 },
+        },
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    const planUpdates = received.filter(
+      (m): m is { type: "plan:update"; snapshot: { metrics: unknown[] } } =>
+        typeof m === "object" &&
+        m !== null &&
+        "type" in m &&
+        (m as { type: string }).type === "plan:update",
+    );
+    expect(planUpdates.length).toBe(1);
+    expect(planUpdates[0]?.snapshot.metrics.length).toBe(2);
+
+    // Side effect: stateStore captures it for the poller's freshness gate.
+    expect(store.getLastStatuslineRateLimitsAt()).toBeGreaterThan(0);
+    expect(store.getLatestPlanSnapshot()?.metrics.length).toBe(2);
+    ws.close();
+  });
+
+  test("posting context_window without rate_limits does NOT broadcast plan:update", async () => {
+    // Register the session so setContextUsage actually persists.
+    store.register({ sessionId: "sess-only-ctx", cwd: "/tmp" });
+
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    const received: unknown[] = [];
+    ws.addEventListener("message", (e) => received.push(JSON.parse(String(e.data))));
+
+    await fetch(`${base}/context/sess-only-ctx`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        context_window: {
+          context_window_size: 200000,
+          used_percentage: 30,
+          total_input_tokens: 60000,
+        },
+        model_id: "claude-opus",
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    const planUpdates = received.filter(
+      (m): m is { type: string } =>
+        typeof m === "object" &&
+        m !== null &&
+        "type" in m &&
+        (m as { type: string }).type === "plan:update",
+    );
+    expect(planUpdates.length).toBe(0);
+    expect(store.getLastStatuslineRateLimitsAt()).toBe(0);
     ws.close();
   });
 });

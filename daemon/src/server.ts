@@ -4,7 +4,15 @@ import { type JumpTarget, runJump } from "./ghosttyFocus";
 import { dispatchHook } from "./hookDispatch";
 import type { StateStore } from "./stateStore";
 import { StatuslineAutoPatcher } from "./statuslineAutoPatch";
-import type { ContextUsage, PermissionDecision, PermissionKind, WsCommand, WsEvent } from "./types";
+import type {
+  ContextUsage,
+  PermissionDecision,
+  PermissionKind,
+  PlanMetric,
+  PlanUsageSnapshot,
+  WsCommand,
+  WsEvent,
+} from "./types";
 import { type TriggerAction, runTrigger as runWisprTrigger } from "./wisprFlowTrigger";
 
 export type { JumpTarget } from "./ghosttyFocus";
@@ -57,6 +65,57 @@ export function parseContextUsageFromStatusline(payload: unknown): ContextUsage 
 
 function numberOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * Extract Claude-Max plan-usage buckets from Claude Code's statusline
+ * JSON. As of v1.2.80+, the same numbers claude.ai's web UI shows are
+ * pushed per-turn under `rate_limits.{five_hour,seven_day}` — using
+ * them as a push channel sidesteps the rate-limited `/api/oauth/usage`
+ * polling path entirely (see PR #58's docs for the 429 backstory).
+ *
+ * Tolerant of missing buckets — if Anthropic only sends `five_hour`,
+ * we return a one-metric snapshot. Returns `null` when no parsable
+ * buckets are found (e.g. older Claude Code clients that don't emit
+ * `rate_limits` at all). Anthropic surfaces `resets_at` as Unix
+ * **seconds**; our `PlanMetric.resetAt` is Unix **ms**, hence the
+ * `* 1000`.
+ */
+export function parseRateLimitsFromStatusline(
+  payload: unknown,
+  fetchedAt: number,
+): PlanUsageSnapshot | null {
+  if (!payload || typeof payload !== "object") return null;
+  const root = payload as Record<string, unknown>;
+  const rl = root.rate_limits;
+  if (!rl || typeof rl !== "object") return null;
+  const rlObj = rl as Record<string, unknown>;
+  const metrics: PlanMetric[] = [];
+
+  const fiveHour = pluckRateLimitBucket(rlObj, "five_hour");
+  if (fiveHour) metrics.push({ key: "fiveHour", label: "5h session", ...fiveHour });
+
+  const sevenDay = pluckRateLimitBucket(rlObj, "seven_day");
+  if (sevenDay) metrics.push({ key: "sevenDay", label: "7d all models", ...sevenDay });
+
+  if (metrics.length === 0) return null;
+  return { metrics, fetchedAt };
+}
+
+function pluckRateLimitBucket(
+  rl: Record<string, unknown>,
+  key: string,
+): { percentUsed: number; resetAt: number | null } | null {
+  const bucket = rl[key];
+  if (!bucket || typeof bucket !== "object") return null;
+  const b = bucket as Record<string, unknown>;
+  const percent = numberOrNull(b.used_percentage);
+  if (percent === null) return null;
+  const resetsSec = numberOrNull(b.resets_at);
+  return {
+    percentUsed: Math.max(0, Math.min(100, Math.round(percent))),
+    resetAt: resetsSec === null ? null : Math.round(resetsSec * 1000),
+  };
 }
 
 export interface ServerOptions {
@@ -263,6 +322,19 @@ export async function startServer(opts: ServerOptions): Promise<DaemonServer> {
           );
         } else {
           console.log(`POST /context sid=${sid.slice(0, 8)} parse-miss (no context_window field)`);
+        }
+        // Plan-usage push channel: same payload also carries
+        // `rate_limits.{five_hour,seven_day}` once Claude Code v1.2.80+
+        // ships them. Broadcast on the same `plan:update` event the
+        // poller uses so the plugin renders identically regardless of
+        // source. Independent of the context-usage parse above —
+        // either may be present without the other.
+        const planSnapshot = parseRateLimitsFromStatusline(payload, Date.now());
+        if (planSnapshot) {
+          store.recordStatuslineRateLimits(planSnapshot);
+          const summary = planSnapshot.metrics.map((m) => `${m.key}=${m.percentUsed}%`).join(" ");
+          console.log(`POST /context sid=${sid.slice(0, 8)} statusline-rate-limits ${summary}`);
+          broadcast({ type: "plan:update", snapshot: planSnapshot });
         }
         return new Response(null, { status: 204 });
       }

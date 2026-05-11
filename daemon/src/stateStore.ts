@@ -3,6 +3,7 @@ import {
   type ContextUsage,
   MAX_SESSIONS,
   type PendingPermission,
+  type PlanUsageSnapshot,
   type Session,
   type SessionSnapshot,
   type SessionState,
@@ -31,6 +32,14 @@ export class StateStore extends EventEmitter {
   private readonly now: Clock;
   private readonly cap: number;
   private focusedId?: string;
+  // Last-received plan-usage snapshot from the Claude Code statusline
+  // push channel (per turn), plus the timestamp it arrived. The
+  // PlanUsagePoller reads `lastStatuslineRateLimitsAt` to short-circuit
+  // its tick when the push channel is fresh — avoiding wasted polls of
+  // the rate-limited `/api/oauth/usage` endpoint while a Claude session
+  // is active. Zero means "never seen".
+  private lastStatuslineRateLimitsAt = 0;
+  private latestPlanSnapshot: PlanUsageSnapshot | null = null;
 
   constructor(opts: StateStoreOptions) {
     super();
@@ -110,6 +119,36 @@ export class StateStore extends EventEmitter {
     session.contextUsage = usage;
     session.lastActivityAt = this.now();
     this.emitEvent({ type: "session:update", session: snapshot(session) });
+  }
+
+  /**
+   * Record a plan-usage snapshot delivered via Claude Code's statusline
+   * channel (per Claude turn). Stamps `lastStatuslineRateLimitsAt` for
+   * the poller's freshness gate to read. Does not emit a session event —
+   * the daemon HTTP handler is responsible for broadcasting the matching
+   * `plan:update` event over WS itself (so the same event shape feeds
+   * the plugin whether the snapshot came from this push channel or the
+   * fallback poller).
+   */
+  recordStatuslineRateLimits(snapshot: PlanUsageSnapshot): void {
+    this.latestPlanSnapshot = snapshot;
+    this.lastStatuslineRateLimitsAt = this.now();
+  }
+
+  /**
+   * Last instant — in `now()` units — that the statusline channel
+   * delivered a parsable `rate_limits` snapshot. Zero when the daemon
+   * has never received one. The poller compares against `now()` to
+   * decide whether to skip its periodic API hit.
+   */
+  getLastStatuslineRateLimitsAt(): number {
+    return this.lastStatuslineRateLimitsAt;
+  }
+
+  /** The most recent plan-usage snapshot from the statusline channel,
+   * or `null` if none has ever arrived. */
+  getLatestPlanSnapshot(): PlanUsageSnapshot | null {
+    return this.latestPlanSnapshot;
   }
 
   focus(sessionId: string): void {

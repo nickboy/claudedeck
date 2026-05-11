@@ -161,3 +161,46 @@ describe("StateStore.list", () => {
     expect(list[0]?.hasPendingPermission).toBe(false);
   });
 });
+
+describe("StateStore.recordStatuslineRateLimits", () => {
+  test("returns 0 from getLastStatuslineRateLimitsAt before any snapshot recorded", () => {
+    const store = makeStore();
+    expect(store.getLastStatuslineRateLimitsAt()).toBe(0);
+    expect(store.getLatestPlanSnapshot()).toBeNull();
+  });
+
+  test("records snapshot and stamps timestamp from the injected clock", () => {
+    let t = 1_000;
+    const store = new StateStore({ now: () => t });
+    store.recordStatuslineRateLimits({
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 30, resetAt: null }],
+      fetchedAt: 999,
+    });
+    expect(store.getLastStatuslineRateLimitsAt()).toBe(1_000);
+    expect(store.getLatestPlanSnapshot()?.metrics.length).toBe(1);
+
+    // Subsequent record at later clock value updates monotonically.
+    t = 5_000;
+    store.recordStatuslineRateLimits({
+      metrics: [
+        { key: "fiveHour", label: "5h session", percentUsed: 55, resetAt: null },
+        { key: "sevenDay", label: "7d all models", percentUsed: 12, resetAt: null },
+      ],
+      fetchedAt: 4999,
+    });
+    expect(store.getLastStatuslineRateLimitsAt()).toBe(5_000);
+    expect(store.getLatestPlanSnapshot()?.metrics.length).toBe(2);
+    expect(store.getLatestPlanSnapshot()?.metrics[0]?.percentUsed).toBe(55);
+  });
+
+  test("does not emit session events (broadcast is the server's responsibility)", () => {
+    const store = makeStore();
+    const listener = mock();
+    store.on("event", listener);
+    store.recordStatuslineRateLimits({
+      metrics: [{ key: "fiveHour", label: "5h session", percentUsed: 30, resetAt: null }],
+      fetchedAt: 0,
+    });
+    expect(listener).not.toHaveBeenCalled();
+  });
+});
