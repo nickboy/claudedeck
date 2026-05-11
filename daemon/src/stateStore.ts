@@ -32,14 +32,17 @@ export class StateStore extends EventEmitter {
   private readonly now: Clock;
   private readonly cap: number;
   private focusedId?: string;
-  // Last-received plan-usage snapshot from the Claude Code statusline
-  // push channel (per turn), plus the timestamp it arrived. The
-  // PlanUsagePoller reads `lastStatuslineRateLimitsAt` to short-circuit
-  // its tick when the push channel is fresh — avoiding wasted polls of
-  // the rate-limited `/api/oauth/usage` endpoint while a Claude session
-  // is active. Zero means "never seen".
+  // Per-session plan-usage snapshots from the Claude Code statusline
+  // push channel. Claude Code caches `rate_limits` per session (captured
+  // at session start), so different sessions report different snapshots
+  // of the same account-level allowances. We keep them all and aggregate
+  // at read time: see getAggregatedPlanSnapshot() for the math.
+  //
+  // lastStatuslineRateLimitsAt stamps the most recent push instant,
+  // read by PlanUsagePoller to short-circuit its tick when the push
+  // channel is fresh.
   private lastStatuslineRateLimitsAt = 0;
-  private latestPlanSnapshot: PlanUsageSnapshot | null = null;
+  private readonly perSessionPlanSnapshots = new Map<string, PlanUsageSnapshot>();
 
   constructor(opts: StateStoreOptions) {
     super();
@@ -123,15 +126,22 @@ export class StateStore extends EventEmitter {
 
   /**
    * Record a plan-usage snapshot delivered via Claude Code's statusline
-   * channel (per Claude turn). Stamps `lastStatuslineRateLimitsAt` for
-   * the poller's freshness gate to read. Does not emit a session event —
-   * the daemon HTTP handler is responsible for broadcasting the matching
-   * `plan:update` event over WS itself (so the same event shape feeds
-   * the plugin whether the snapshot came from this push channel or the
-   * fallback poller).
+   * channel (per Claude turn) for the given session. Stamps
+   * `lastStatuslineRateLimitsAt` for the poller's freshness gate to
+   * read. Does not emit a session event — the daemon HTTP handler is
+   * responsible for broadcasting the matching `plan:update` event over
+   * WS itself (so the same event shape feeds the plugin whether the
+   * snapshot came from this push channel or the fallback poller).
+   *
+   * Stores per-session because Claude Code caches `rate_limits` per
+   * session (the JSON it pushes is whatever value it had cached when
+   * the session started, NOT a fresh read). Different sessions
+   * therefore report different snapshots of the same account-level
+   * allowances. The aggregator in `getAggregatedPlanSnapshot()`
+   * reconciles them.
    */
-  recordStatuslineRateLimits(snapshot: PlanUsageSnapshot): void {
-    this.latestPlanSnapshot = snapshot;
+  recordStatuslineRateLimits(sessionId: string, snapshot: PlanUsageSnapshot): void {
+    this.perSessionPlanSnapshots.set(sessionId, snapshot);
     this.lastStatuslineRateLimitsAt = this.now();
   }
 
@@ -145,10 +155,65 @@ export class StateStore extends EventEmitter {
     return this.lastStatuslineRateLimitsAt;
   }
 
-  /** The most recent plan-usage snapshot from the statusline channel,
-   * or `null` if none has ever arrived. */
-  getLatestPlanSnapshot(): PlanUsageSnapshot | null {
-    return this.latestPlanSnapshot;
+  /**
+   * Aggregate all per-session plan snapshots into one canonical view.
+   *
+   * Why aggregate: Claude Code caches `rate_limits` per-session. Each
+   * session reports a snapshot frozen at its own start time. The same
+   * account viewed from session A might show 12% while session B shows
+   * 74% — both are "true" historical reads, but only one represents
+   * the current state.
+   *
+   * Algorithm:
+   *   1. Per metric `key`, find the *latest* `resetAt` (the most-recent
+   *      window any session has seen). Snapshots with earlier `resetAt`
+   *      are from already-elapsed windows — drop them.
+   *   2. Within that latest window, take the MAX `percentUsed`. Usage
+   *      monotonically increases within a window, so the maximum is the
+   *      most current read.
+   *
+   * Returns null when no session has ever reported. `fetchedAt` is
+   * stamped from the current clock so the plugin can age the display.
+   */
+  getAggregatedPlanSnapshot(): PlanUsageSnapshot | null {
+    if (this.perSessionPlanSnapshots.size === 0) return null;
+    // Collect all metrics keyed by their PlanMetricKey.
+    const byKey = new Map<string, { latestResetAt: number; maxPercent: number; label: string }>();
+    for (const snap of this.perSessionPlanSnapshots.values()) {
+      for (const m of snap.metrics) {
+        const existing = byKey.get(m.key);
+        // Treat null resetAt as "older than any non-null" — when we
+        // have a real timestamp from any session, prefer it.
+        const incomingReset = m.resetAt ?? -1;
+        if (!existing) {
+          byKey.set(m.key, {
+            latestResetAt: incomingReset,
+            maxPercent: m.percentUsed,
+            label: m.label,
+          });
+          continue;
+        }
+        if (incomingReset > existing.latestResetAt) {
+          // Newer window supersedes — reset max.
+          byKey.set(m.key, {
+            latestResetAt: incomingReset,
+            maxPercent: m.percentUsed,
+            label: m.label,
+          });
+        } else if (incomingReset === existing.latestResetAt) {
+          // Same window — take the more-recent read (higher %).
+          if (m.percentUsed > existing.maxPercent) existing.maxPercent = m.percentUsed;
+        }
+        // else incoming is from an older window → ignore
+      }
+    }
+    const metrics: PlanUsageSnapshot["metrics"] = Array.from(byKey.entries()).map(([key, v]) => ({
+      key: key as PlanUsageSnapshot["metrics"][number]["key"],
+      label: v.label,
+      percentUsed: v.maxPercent,
+      resetAt: v.latestResetAt === -1 ? null : v.latestResetAt,
+    }));
+    return { metrics, fetchedAt: this.now() };
   }
 
   focus(sessionId: string): void {
