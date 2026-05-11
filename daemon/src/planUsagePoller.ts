@@ -19,6 +19,16 @@ export interface PlanUsagePollerOptions {
   clock?: () => number;
   setIntervalImpl?: SetIntervalImpl;
   clearIntervalImpl?: ClearIntervalImpl;
+  /**
+   * Returns the last instant (`clock()` units) that Claude Code's
+   * statusline channel delivered a parsable `rate_limits` snapshot.
+   * Returns 0 when the daemon has never seen one. When the gate sees a
+   * value newer than `STATUSLINE_FRESH_MS` ago, `tick()` short-circuits
+   * before hitting Anthropic — the push channel is the source of truth
+   * for active Claude sessions. Defaults to `() => 0` (gate disabled,
+   * fall back to legacy unconditional polling).
+   */
+  getLastStatuslineAt?: () => number;
 }
 
 /**
@@ -40,6 +50,8 @@ export class PlanUsagePoller extends EventEmitter {
   private readonly intervalMs: number;
   private readonly setIntervalImpl: SetIntervalImpl;
   private readonly clearIntervalImpl: ClearIntervalImpl;
+  private readonly clock: () => number;
+  private readonly getLastStatuslineAt: () => number;
   private handle: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private consecutiveErrors = 0;
@@ -52,12 +64,23 @@ export class PlanUsagePoller extends EventEmitter {
    */
   private static readonly MAX_BACKOFF_MS = 10 * 60_000;
 
+  /**
+   * Skip the fetch when the statusline channel delivered a snapshot
+   * inside this window. Matches the design doc's 10-minute gate:
+   * statusline ticks ride the user's actual Claude activity, so any
+   * gap longer than 10 min strongly implies the user has stepped away
+   * and the poller should resume covering the display.
+   */
+  private static readonly STATUSLINE_FRESH_MS = 10 * 60_000;
+
   constructor(opts: PlanUsagePollerOptions) {
     super();
     this.fetcher = opts.fetcher;
     this.intervalMs = opts.intervalMs;
     this.setIntervalImpl = opts.setIntervalImpl ?? ((fn, ms) => setInterval(fn, ms));
     this.clearIntervalImpl = opts.clearIntervalImpl ?? ((h) => clearInterval(h));
+    this.clock = opts.clock ?? Date.now;
+    this.getLastStatuslineAt = opts.getLastStatuslineAt ?? (() => 0);
   }
 
   start(): void {
@@ -120,6 +143,19 @@ export class PlanUsagePoller extends EventEmitter {
   }
 
   private async tick(): Promise<void> {
+    // Freshness gate: skip the Anthropic API hit entirely when the
+    // statusline push channel delivered a snapshot recently. Keeps
+    // the poller available as a fallback (no Claude session active,
+    // or daemon just booted) but avoids the rate-limited endpoint
+    // during normal interactive use.
+    const lastStatusline = this.getLastStatuslineAt();
+    if (lastStatusline > 0) {
+      const age = this.clock() - lastStatusline;
+      if (age < PlanUsagePoller.STATUSLINE_FRESH_MS) {
+        console.log(`plan poll skipped — statusline fresh (${age}ms ago)`);
+        return;
+      }
+    }
     console.log("plan poll tick");
     try {
       // Pass empty cookie. The production fetcher reads from Keychain;

@@ -66,6 +66,10 @@ export async function bootstrap(opts: BootstrapOptions): Promise<RunningDaemon> 
     planPoller = new PlanUsagePoller({
       fetcher: opts.plan?.fetcher ?? makeClaudeAiFetcher(),
       intervalMs: opts.plan?.intervalMs ?? config.plan.pollIntervalMs,
+      // Gate the API hit on statusline freshness: when Claude Code is
+      // actively pushing rate_limits per turn, skip the rate-limited
+      // /api/oauth/usage endpoint entirely.
+      getLastStatuslineAt: () => store.getLastStatuslineRateLimitsAt(),
     });
     wirePlanPollerToBroadcast(planPoller, server);
     planPoller.start();
