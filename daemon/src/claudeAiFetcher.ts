@@ -85,7 +85,7 @@ export function makeClaudeAiFetcher(opts: ClaudeAiFetcherOptions = {}): PlanFetc
       return { error: "access token expired or invalid" };
     }
     if (!res.ok) {
-      return { error: `HTTP ${res.status}` };
+      return { error: await formatHttpError(res) };
     }
 
     let body: unknown;
@@ -98,6 +98,39 @@ export function makeClaudeAiFetcher(opts: ClaudeAiFetcherOptions = {}): PlanFetc
     logResponseShape(body);
     return parsePlanUsageResponse(body, clock());
   };
+}
+
+/**
+ * Build a richer error string for non-ok HTTP responses. Captures the
+ * `Retry-After` header (so 429 backoff can honour it) and a snippet of
+ * the response body (so daemon.log shows Anthropic's actual error
+ * message instead of just the status code). Body is best-effort: a
+ * non-readable stream or non-text body falls back to the bare status.
+ *
+ * Format:
+ *   `HTTP 429 retry-after=272 body={"error":...}`
+ *   `HTTP 500 body=<empty>`
+ *
+ * Length-capped at ~240 chars total so daemon.log lines stay greppable.
+ */
+export async function formatHttpError(res: Response): Promise<string> {
+  const parts = [`HTTP ${res.status}`];
+  const retryAfter = res.headers.get("retry-after");
+  if (retryAfter) parts.push(`retry-after=${retryAfter}`);
+  try {
+    const raw = await res.text();
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      parts.push("body=<empty>");
+    } else {
+      const truncated = trimmed.length > 180 ? `${trimmed.slice(0, 177)}...` : trimmed;
+      parts.push(`body=${truncated}`);
+    }
+  } catch {
+    // body read failed (stream consumed, network error mid-read, etc) —
+    // status alone is still useful.
+  }
+  return parts.join(" ");
 }
 
 // One-time log of the response's top-level keys so we discover any new

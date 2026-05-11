@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   type CredentialsReader,
   type HttpFetch,
+  formatHttpError,
   loadAccessToken,
   makeClaudeAiFetcher,
   parsePlanUsageResponse,
@@ -236,5 +237,55 @@ describe("makeClaudeAiFetcher integration", () => {
     const out = await fetcher();
     expect("error" in out).toBe(true);
     if ("error" in out) expect(out.error).toContain("ECONNREFUSED");
+  });
+});
+
+describe("formatHttpError", () => {
+  test("status only when no header or body", async () => {
+    const res = new Response("", { status: 500 });
+    const msg = await formatHttpError(res);
+    expect(msg).toBe("HTTP 500 body=<empty>");
+  });
+
+  test("includes Retry-After header value when present", async () => {
+    const res = new Response('{"error":"rate limited"}', {
+      status: 429,
+      headers: { "retry-after": "272", "content-type": "application/json" },
+    });
+    const msg = await formatHttpError(res);
+    expect(msg).toContain("HTTP 429");
+    expect(msg).toContain("retry-after=272");
+    expect(msg).toContain('body={"error":"rate limited"}');
+  });
+
+  test("truncates long body to ~180 chars + ellipsis", async () => {
+    const huge = "x".repeat(500);
+    const res = new Response(huge, { status: 500 });
+    const msg = await formatHttpError(res);
+    expect(msg).toContain("HTTP 500");
+    // Body section should be capped — 180 + 3-char ellipsis.
+    const bodyMatch = msg.match(/body=(.*)$/);
+    expect(bodyMatch).not.toBeNull();
+    if (bodyMatch) expect(bodyMatch[1]?.length ?? 0).toBeLessThanOrEqual(200);
+    expect(msg).toContain("...");
+  });
+
+  test("fetcher surfaces the rich error string on 429", async () => {
+    const fetcher = makeClaudeAiFetcher({
+      url: "http://unused",
+      httpFetch: async () =>
+        new Response('{"error":{"type":"rate_limit_error","message":"Rate limited."}}', {
+          status: 429,
+          headers: { "retry-after": "120" },
+        }),
+      readCredentials: okCreds,
+    });
+    const out = await fetcher();
+    expect("error" in out).toBe(true);
+    if ("error" in out) {
+      expect(out.error).toContain("HTTP 429");
+      expect(out.error).toContain("retry-after=120");
+      expect(out.error).toContain("rate_limit_error");
+    }
   });
 });
